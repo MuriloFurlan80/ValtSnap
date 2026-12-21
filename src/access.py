@@ -1,4 +1,4 @@
-"""One external document at a time, never a decrypted folder."""
+"""Temporary access to one document or folder per unlocked session."""
 import hashlib
 import io
 import os
@@ -18,17 +18,39 @@ if vendor.is_dir():
     sys.path.append(str(vendor))
 
 
+def is_tmpfs(path):
+    # Match the actual mount, including when another filesystem covers /tmp.
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        fields = Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+        mount_id = next(line.split()[1] for line in fields if line.startswith("mnt_id:"))
+        mounts = Path("/proc/self/mountinfo").read_text().splitlines()
+        return any(line.split()[0] == mount_id and " - tmpfs " in line for line in mounts)
+    finally:
+        os.close(fd)
+
+
+def compatible_tmp(path):
+    info = path.lstat()
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+            and stat.S_IMODE(info.st_mode) == 0o1777 and is_tmpfs(path))
+
+
 def runtime_dir():
+    # Loupe's Ubuntu AppArmor profile allows images under /tmp. Both callers
+    # create a random 0700 directory before writing any decrypted content.
+    shared = Path("/tmp")
+    try:
+        if compatible_tmp(shared):
+            return shared
+    except OSError:
+        pass
     path = Path(os.environ["XDG_RUNTIME_DIR"])
     info = path.lstat()
     if (not path.is_absolute() or path.resolve() != path or
             not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or
-            info.st_mode & 0o077):
-        raise OSError("Diretório de sessão inseguro")
-    # Only use an explicitly memory-backed runtime directory, never /tmp.
-    mounts = Path("/proc/self/mountinfo").read_text().splitlines()
-    if not any(row.split()[4] == str(path) and " - tmpfs " in row for row in mounts):
-        raise OSError("A sessão requer tmpfs")
+            info.st_mode & 0o077 or not is_tmpfs(path)):
+        raise OSError("A sessão requer um diretório privado em tmpfs")
     return path
 
 
