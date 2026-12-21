@@ -4,7 +4,7 @@
 
 Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [licença MIT](LICENSE). A licença também permite uso comercial. Ao distribuir cópias ou partes substanciais do código, mantenha os avisos de direitos autorais e de licença.
 
-## Versão 0.4.0 • experimental
+## Versão 0.4.1 • experimental
 
 **Use somente dados de teste com backup.** Ao confirmar a movimentação, o aplicativo remove os arquivos originais sem passar pela lixeira. A exclusão começa depois de gravar, abrir e verificar a cópia criptografada. Feche outros programas que possam modificar a pasta e evite pastas sincronizadas. Uma interrupção durante a remoção pode deixar parte da origem no disco. Confira o cofre e o destino antes de repetir a operação. A exclusão não garante apagamento físico dos dados ou de backups.
 
@@ -28,26 +28,30 @@ python3 src/main.py
 4. Clique com o botão direito ou use o menu da linha e escolha **Soltar pasta para o sistema padrão**. A pasta volta ao local original ou a outro destino escolhido. O app não sobrescreve uma pasta existente. Depois de verificar a restauração, remove a cópia cifrada. Para cópias da versão 0.1, selecione o destino manualmente.
 5. Em Esqueci a senha, digite a chave de recuperação e uma nova senha. A chave continua válida. Sem a senha e sem a chave, não há recuperação. A perda de chaves.v1 também impede o acesso. Para backup, copie o diretório inteiro com o aplicativo fechado. Versões anteriores do cabeçalho continuam válidas com a senha anterior.
 
+## Compatibilidade com o visualizador de imagens do GNOME
+
+O perfil AppArmor do Loupe no Ubuntu pode bloquear imagens em `/run/user`. A versão 0.4.1 prefere uma pasta aleatória privada (modo 0700) em `/tmp` quando esse diretório pertence ao sistema, tem modo 1777 e está em tmpfs. Caso contrário, usa o diretório privado da sessão em tmpfs, onde o Loupe pode continuar sem acesso. O aplicativo não altera políticas do AppArmor. Em caso de encerramento forçado, o conteúdo temporário em `/tmp` pode permanecer até a reinicialização.
+
 ## Adicionar e retirar arquivos pelo Nautilus
 
-Abra uma pasta no ValtSnap e clique em **Abrir no Nautilus**. Uma pasta vazia também funciona. A sessão cria uma cópia temporária descriptografada de todo o conteúdo no tmpfs da sua conta. Enquanto ela está aberta, outros programas da sessão têm acesso à cópia.
+Abra uma pasta no ValtSnap e clique em **Abrir no Nautilus**. Uma pasta vazia também funciona. A sessão cria uma cópia temporária descriptografada de todo o conteúdo em uma pasta privada em tmpfs. Enquanto ela está aberta, outros programas da sessão têm acesso à cópia.
 
 - Para adicionar, copie arquivos para a janela do Nautilus. Prefira copiar e aguarde **Sincronizado com o cofre** antes de remover a origem.
 - Para retirar, recorte e cole em outra pasta. O arquivo retirado ficará sem proteção. Para manter uma cópia no cofre, copie em vez de recortar.
 - O app verifica as mudanças a cada dois segundos. Renomeações e exclusões também serão sincronizadas. Não renomeie nem mova a própria pasta temporária. Evite links e respeite o limite de 64 MiB e 2.000 itens.
 - Aguarde o fim das transferências, feche os documentos e use **Salvar e encerrar acesso** no ValtSnap. Fechar apenas a janela do Nautilus mantém a sessão ativa. Bloquear ou fechar normalmente o ValtSnap também salva e remove a cópia temporária. Se houver falha, preserve os arquivos em outro local antes de sair.
 
-Uma interrupção abrupta pode deixar conteúdo sem criptografia em `$XDG_RUNTIME_DIR/.valtsnap-*` e perder alterações ainda não sincronizadas. Use apenas dados de teste com backup.
+Uma interrupção abrupta pode deixar conteúdo sem criptografia em `/tmp/.valtsnap-*` ou `$XDG_RUNTIME_DIR/.valtsnap-*` e perder alterações ainda não sincronizadas. Use apenas dados de teste com backup.
 
 ## Acesso temporário pelo aplicativo padrão
 
 No modo de arquivo individual, o ValtSnap disponibiliza **um arquivo de cada vez**. A pasta inteira continua criptografada. Abra apenas documentos confiáveis. Algumas extensões e tipos executáveis são bloqueados, mas não há análise de conteúdo malicioso.
 
 - **Abrir para leitura com FUSE** cria um volume virtual somente leitura para o arquivo selecionado. Exige pyfuse3, acesso ao dispositivo FUSE e permissão para montagem. Se falhar, selecione explicitamente o outro modo. A montagem real ainda precisa ser validada.
-- **Abrir e editar em memória** cria uma cópia sem criptografia em um diretório privado no tmpfs da sessão GNOME. Salve no mesmo arquivo. O ValtSnap verifica mudanças a cada dois segundos e recriptografa o conteúdo depois de observar uma versão estável. Aguarde a confirmação de sincronização. Alterações em arquivos auxiliares ou em “Salvar como” não entram no cofre.
+- **Abrir e editar em memória** cria uma cópia sem criptografia em um diretório privado em tmpfs. Salve no mesmo arquivo. O ValtSnap verifica mudanças a cada dois segundos e recriptografa o conteúdo depois de observar uma versão estável. Aguarde a confirmação de sincronização. Alterações em arquivos auxiliares ou em “Salvar como” não entram no cofre.
 - Feche o arquivo no aplicativo externo e escolha **Encerrar acesso** ou bloqueie o cofre. A edição passa por uma última verificação antes de remover a cópia temporária. Em caso de falha, inclusive arquivo vazio, conflito ou limite excedido, o cofre continua aberto. Salve as alterações em outro lugar antes de descartá-las.
 
-Outros processos da mesma conta podem acessar o documento durante a sessão. O bloqueio não fecha o aplicativo externo nem revoga dados que ele já leu. Editores podem gravar históricos e backups. O tmpfs pode usar swap. Se o ValtSnap for encerrado à força, cópias temporárias em `$XDG_RUNTIME_DIR/.valtsnap-*` podem permanecer até o fim da sessão. Não use com informações sensíveis.
+Outros processos da mesma conta podem acessar o documento durante a sessão. O bloqueio não fecha o aplicativo externo nem revoga dados que ele já leu. Editores podem gravar históricos e backups. O tmpfs pode usar swap. Se o ValtSnap for encerrado à força, cópias temporárias em `/tmp/.valtsnap-*` ou `$XDG_RUNTIME_DIR/.valtsnap-*` podem permanecer após o logout. Não use com informações sensíveis.
 
 ## Integração opcional com o Arquivos do GNOME
 
