@@ -4,9 +4,9 @@
 
 Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [licença MIT](LICENSE). A licença também permite uso comercial. Ao distribuir cópias ou partes substanciais do código, mantenha os avisos de direitos autorais e de licença.
 
-## Versão 0.1.0 • experimental
+## Versão 0.2.0 • experimental
 
-Use somente dados de teste. Este protótipo cria cópias independentes e não oculta, move, sincroniza ou exclui a pasta de origem. Não o use como único backup.
+**Use somente dados de teste com backup.** Ao confirmar a movimentação, o aplicativo remove os arquivos originais sem passar pela lixeira. A exclusão começa depois de gravar, abrir e verificar a cópia criptografada. Feche outros programas que possam modificar a pasta e evite pastas sincronizadas. Uma interrupção durante a remoção pode deixar parte da origem no disco. Confira o cofre e o destino antes de repetir a operação. A exclusão não garante apagamento físico dos dados ou de backups.
 
 ## Executar no Ubuntu 24.04 ou posterior
 
@@ -23,10 +23,29 @@ python3 src/main.py
 ```
 
 1. Cadastre uma frase longa e única de pelo menos 12 caracteres. Anote a chave exibida uma única vez e guarde-a separadamente. Ela é reutilizável e permite substituir a senha.
-2. Desbloqueie e escolha uma pasta pequena em Documentos. Não selecione a pasta pessoal inteira. O cofre é criado em ~/ValtSnap-Cofre. Esse diretório fica visível e contém dados cifrados.
-3. Clique na cópia para consultar os nomes e visualizar textos UTF-8 de até 256 KiB. Use o cadeado para bloquear manualmente quando terminar. Não há bloqueio automático por inatividade.
-4. Para testar a restauração, selecione um destino separado do cofre. Uma nova subpasta Restaurado-… conterá arquivos sem criptografia, acessíveis mesmo depois de bloquear. Compare com os originais.
+2. Desbloqueie e escolha uma pasta de teste em Documentos. O cofre fica em `~/ValtSnap-Cofre`, que permanece visível e contém dados cifrados. Confirme a movimentação apenas depois de conferir o caminho.
+3. Abra uma pasta para consultar arquivos e visualizar textos UTF-8 de até 256 KiB. Outros formatos precisam ser restaurados. Use o cadeado ao terminar.
+4. Clique com o botão direito ou use o menu da linha e escolha **Soltar pasta para o sistema padrão**. A pasta volta ao local original ou a outro destino escolhido. O app não sobrescreve uma pasta existente. Depois de verificar a restauração, remove a cópia cifrada. Para cópias da versão 0.1, selecione o destino manualmente.
 5. Em Esqueci a senha, digite a chave de recuperação e uma nova senha. A chave continua válida. Sem a senha e sem a chave, não há recuperação. A perda de chaves.v1 também impede o acesso. Para backup, copie o diretório inteiro com o aplicativo fechado. Versões anteriores do cabeçalho continuam válidas com a senha anterior.
+
+## Integração opcional com o Arquivos do GNOME
+
+Para a versão Python local, feche o ValtSnap e execute na raiz do projeto.
+
+```sh
+install -d ~/.local/share/valtsnap ~/.local/share/nautilus/scripts
+install -m 644 src/main.py src/vault.py src/valtsnap.svg ~/.local/share/valtsnap/
+install -m 755 nautilus/send.py "$HOME/.local/share/nautilus/scripts/Enviar para o ValtSnap"
+```
+
+Clique com o botão direito em uma única pasta local e escolha **Scripts → Enviar para o ValtSnap**. Para adicionar a opção diretamente ao menu, instale a extensão opcional e reinicie o Arquivos quando não houver transferências em andamento.
+
+```sh
+sudo apt install python3-nautilus
+install -D -m 644 nautilus/valtsnap.py ~/.local/share/nautilus-python/extensions/valtsnap.py
+```
+
+Essa integração usa a instalação Python local. A versão Snap continua experimental.
 
 ## Escopo e riscos
 
