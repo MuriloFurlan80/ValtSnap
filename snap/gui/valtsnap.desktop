@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ValtSnap
+Comment=Guarde cópias criptografadas de pastas
+Exec=valtsnap
+Icon=${SNAP}/meta/gui/valtsnap.svg
+Terminal=false
+Categories=Utility;Security;
