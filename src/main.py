@@ -8,7 +8,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 from vault import Vault
-from access import Document
+from access import Document, FolderSession
 
 
 class App(Adw.Application):
@@ -280,11 +280,16 @@ class App(Adw.Application):
                 return z.namelist()
 
         def show(names):
-            self.page(names[0], "Selecione um arquivo para abrir no aplicativo padrão. "
-                      "A pasta permanece no cofre.", self.home)
-            self.button("Soltar pasta para o sistema padrão", lambda: self.release(path), True)
+            self.page(names[0].rstrip("/"), "Abra a pasta no Arquivos para adicionar, retirar ou "
+                      "organizar itens. Durante o acesso, uma cópia temporária sem criptografia "
+                      "fica disponível à sua conta.", self.home)
+            self.button("Abrir no Nautilus", lambda: self.open_folder(path), True)
+            self.button("Soltar pasta para o sistema padrão", lambda: self.release(path))
             group = Adw.PreferencesGroup(title="Conteúdo")
             self.box.append(group)
+            if len(names) == 1:
+                self.box.append(Gtk.Label(label="Pasta vazia. Use o Nautilus para adicionar arquivos.",
+                                          wrap=True, css_classes=["dim-label"]))
             for name in names[1:]:
                 row = Adw.ActionRow(title=name[len(names[0]):], use_markup=False,
                                     activatable=not name.endswith("/"))
@@ -299,6 +304,53 @@ class App(Adw.Application):
                                          else "text-x-generic-symbolic"))
                 group.add(row)
         self.run_job(read, show, "Cópia danificada ou indisponível.")
+
+    def open_folder(self, path):
+        if self.document or self.busy or not self.key:
+            return
+        key = self.key
+
+        def show(folder):
+            self.document = folder
+            self.page(folder.folder.name, "Use o Arquivos para copiar, mover ou excluir itens. "
+                      "Aguarde as transferências e feche os documentos antes de encerrar. "
+                      "Limite de 64 MiB e 2.000 itens.", None)
+            status = Gtk.Label(label="Sincronizado com o cofre", wrap=True)
+            self.box.append(status)
+
+            def launch():
+                try:
+                    app = Gio.DesktopAppInfo.new("org.gnome.Nautilus.desktop")
+                    location = Gio.File.new_for_path(str(folder.folder))
+                    if not app or not app.launch([location], None):
+                        raise OSError()
+                except Exception:
+                    self.toast("Não foi possível iniciar o Nautilus.")
+
+            def poll():
+                if self.document is not folder:
+                    return False
+                try:
+                    if folder.save(wait=True):
+                        status.set_label("Sincronizado com o cofre")
+                    else:
+                        status.set_label("Aguardando o fim das alterações…")
+                except Exception:
+                    status.set_label("Pasta sem sincronizar. Confira tamanho, links, permissões "
+                                     "e arquivos em uso. Preserve uma cópia antes de sair.")
+                return True
+
+            def finish():
+                if self.end_access():
+                    self.browse(path)
+
+            self.button("Mostrar no Nautilus", launch)
+            self.button("Salvar e encerrar acesso", finish, True)
+            self.timer = GLib.timeout_add_seconds(2, poll)
+            launch()
+
+        self.run_job(lambda: FolderSession(self.vault, path, key), show,
+                     "Não foi possível abrir a pasta temporária. Confira o espaço da sessão.")
 
     def on_close(self, *_):
         if self.busy:

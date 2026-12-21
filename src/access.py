@@ -194,3 +194,83 @@ def mount_readonly(directory, filename, data):
         stop()
         raise OSError("Falha ao iniciar FUSE")
     return stop
+
+
+class FolderSession:
+    """Expose one folder through a private runtime directory until lock."""
+    def __init__(self, vault, path, key):
+        self.vault, self.path, self.key = vault, path, key
+        self.version = path.lstat()
+        with vault.archive(path, key) as z:
+            self.comment = z.comment
+            root = z.namelist()[0]
+            if not root.endswith("/") or "/" in root[:-1] or root[:-1] in ("", ".", ".."):
+                raise ValueError("Raiz inválida")
+            if any(not name.startswith(root) for name in z.namelist()):
+                raise ValueError("Conteúdo fora da pasta")
+        self.directory = vault.export(path, key, runtime_dir(), prefix=".valtsnap-")
+        self.folder = self.directory / root[:-1]
+        self.identity = self.folder.lstat()
+        self.saved = self.signature()
+        self.closing = False
+        self.pending = None
+
+    def signature(self):
+        if (not os.path.samestat(self.identity, self.folder.lstat())
+                or list(self.directory.iterdir()) != [self.folder]):
+            raise ValueError("A raiz da sessão foi alterada")
+
+        def fail(exc):
+            raise exc
+
+        items = []
+        total = 0
+        for base, dirs, files, fd in os.fwalk(self.folder, onerror=fail):
+            for name in dirs + files:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    total += info.st_size
+                elif not stat.S_ISDIR(info.st_mode):
+                    raise ValueError("Link ou arquivo especial")
+                items.append((base, name, info.st_ino, info.st_ctime_ns, info.st_size))
+                if total > LIMIT or len(items) > 2000:
+                    raise ValueError("Limite excedido")
+        return sorted(items)
+
+    def save(self, wait=False):
+        if self.closing:
+            raise OSError("Limpeza interrompida. Cópia criptografada preservada.")
+        from vault import verify_tree
+        Document.check_version(self)
+        current = self.signature()
+        if current == self.saved:
+            self.pending = None
+            return True
+        if wait and current != self.pending:
+            self.pending = current
+            return False
+        data = self.vault.pack(self.folder, self.comment, True)
+        label = self.path.name.encode()
+        blob = seal(self.key, data, label)
+        with zipfile.ZipFile(io.BytesIO(unseal(self.key, blob, label))) as z:
+            verify_tree(z, self.folder)
+        if current != self.signature():
+            raise OSError("Pasta em alteração")
+        Document.check_version(self)
+        commit(self.path, blob, replace=True)
+        self.version = self.path.lstat()
+        self.saved = current
+        self.pending = None
+        return True
+
+    def cleanup(self):
+        from vault import verify_tree
+        if self.saved != self.signature():
+            raise OSError("Há alterações pendentes")
+        Document.check_version(self)
+        # Only remove files that match the verified encrypted version.
+        with self.vault.archive(self.path, self.key) as z:
+            self.closing = True
+            verify_tree(z, self.folder, remove=True)
+        self.directory.rmdir()
+        self.key = None

@@ -84,7 +84,7 @@ class Vault:
         if a.is_relative_to(b) or b.is_relative_to(a):
             raise ValueError("Pastas sobrepostas")
 
-    def store(self, folder, key, remember=False):
+    def pack(self, folder, comment=b"", check_mounts=False):
         self.separate(folder)
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError("Pasta inválida")
@@ -95,11 +95,10 @@ class Vault:
             raise error
 
         with zipfile.ZipFile(buf, "w") as z:
-            if remember:
-                z.comment = os.fsencode(folder.parent)
+            z.comment = comment
             for base, dirs, files, fd in os.fwalk(folder, onerror=fail):
                 rel = Path(base).relative_to(folder.parent)
-                if remember and (os.path.ismount(base) or any(os.path.ismount(Path(base) / n) for n in dirs + files)):
+                if check_mounts and (os.path.ismount(base) or any(os.path.ismount(Path(base) / n) for n in dirs + files)):
                     raise ValueError("Ponto de montagem")
                 z.writestr(rel.as_posix() + "/", b"")
                 count += len(dirs) + len(files)
@@ -122,9 +121,13 @@ class Vault:
                         z.writestr((rel / name).as_posix(), data)
         if not buf.tell() or buf.tell() > LIMIT:
             raise ValueError("Tamanho inválido")
+        return buf.getvalue()
+
+    def store(self, folder, key, remember=False):
+        data = self.pack(folder, os.fsencode(folder.parent) if remember else b"", remember)
         path = self.root / (uuid.uuid4().hex + ".valt")
-        blob = seal(key, buf.getvalue(), path.name.encode())
-        if unseal(key, blob, path.name.encode()) != buf.getvalue():
+        blob = seal(key, data, path.name.encode())
+        if unseal(key, blob, path.name.encode()) != data:
             raise IOError("Falha na verificação")
         commit(path, blob)
         return path
@@ -135,10 +138,10 @@ class Vault:
         data = unseal(key, path.read_bytes(), path.name.encode())
         return zipfile.ZipFile(io.BytesIO(data))
 
-    def export(self, path, key, parent):
+    def export(self, path, key, parent, prefix="Restaurado-"):
         self.separate(parent)
         with self.archive(path, key) as z:
-            dest = Path(tempfile.mkdtemp(prefix="Restaurado-", dir=parent))
+            dest = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
             try:
                 for item in z.infolist():
                     if any(p in ("", ".", "..") for p in item.filename.rstrip("/").split("/")):
