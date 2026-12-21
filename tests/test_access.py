@@ -66,8 +66,28 @@ class ExternalAccess(unittest.TestCase):
         self.assertTrue(self.doc.save())
 
     def test_runtime(self):
-        with patch.dict(os.environ, XDG_RUNTIME_DIR="/tmp"):
+        with patch("access.is_tmpfs", return_value=False), patch.dict(os.environ, XDG_RUNTIME_DIR="/tmp"):
             self.assertRaises(OSError, runtime_dir)
+
+    def test_private_fallback(self):
+        with patch("access.compatible_tmp", return_value=False), patch(
+                "access.is_tmpfs", return_value=True), patch.dict(
+                os.environ, XDG_RUNTIME_DIR=str(self.base)):
+            self.assertEqual(runtime_dir(), self.base)
+
+    def test_shared_directory_requirements(self):
+        from access import compatible_tmp
+        import stat
+        from types import SimpleNamespace
+        info = SimpleNamespace(st_mode=stat.S_IFDIR | 0o1777, st_uid=0)
+        with patch.object(Path, "lstat", return_value=info), patch(
+                "access.is_tmpfs", return_value=True):
+            self.assertTrue(compatible_tmp(Path("/tmp")))
+            info.st_mode = stat.S_IFDIR | 0o777
+            self.assertFalse(compatible_tmp(Path("/tmp")))
+            info.st_mode = stat.S_IFDIR | 0o1777
+            info.st_uid = 1000
+            self.assertFalse(compatible_tmp(Path("/tmp")))
 
     def test_fuse(self):
         try:

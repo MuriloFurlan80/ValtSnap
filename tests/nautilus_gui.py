@@ -2,7 +2,7 @@ from main import App, GLib, Gio, Vault
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
-with TemporaryDirectory() as tmp:
+with TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as tmp:
     app=App()
     app.set_application_id("io.github.valtsnap.FolderTest")
     app.vault=Vault(Path(tmp)/"vault")
