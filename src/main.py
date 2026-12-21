@@ -1,0 +1,327 @@
+import os
+import threading
+import sys
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk
+from vault import Vault
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(flags=Gio.ApplicationFlags.HANDLES_OPEN, application_id="io.github.valtsnap.ValtSnap")
+        self.vault = Vault(Path(os.getenv("SNAP_REAL_HOME", Path.home())) / "ValtSnap-Cofre")
+        self.key = None
+        self.session = 0
+        self.pending = None
+        self.busy = False
+
+    def do_open(self, files, count, hint):
+        self.activate()
+        if count != 1 or not files[0].get_path() or self.busy or self.pending:
+            return self.toast("Escolha uma pasta local por vez.")
+        self.pending = Path(files[0].get_path())
+        if self.key:
+            self.confirm_move()
+        else:
+            self.toast("Desbloqueie o cofre para continuar.")
+
+    def do_activate(self):
+        if not self.get_active_window():
+            self.win = Adw.ApplicationWindow(application=self, title="ValtSnap",
+                                              default_width=500, default_height=570)
+            self.overlay = Adw.ToastOverlay()
+            self.win.set_content(self.overlay)
+            self.lock()
+        self.win.present()
+
+    def page(self, title, description, back=None, logo=False):
+        view = Adw.ToolbarView()
+        bar = Adw.HeaderBar()
+        if back:
+            btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Voltar")
+            btn.connect("clicked", lambda *_: back())
+            bar.pack_start(btn)
+        if self.key:
+            btn = Gtk.Button(icon_name="changes-prevent-symbolic", tooltip_text="Bloquear")
+            btn.connect("clicked", lambda *_: self.lock())
+            bar.pack_end(btn)
+        view.add_top_bar(bar)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                      valign=Gtk.Align.CENTER if logo else Gtk.Align.START,
+                      margin_start=20, margin_end=20, margin_top=24, margin_bottom=32)
+        scroll.set_child(Adw.Clamp(maximum_size=480, child=box))
+        view.set_content(scroll)
+        if logo:
+            icon = Gtk.Image.new_from_file(str(Path(__file__).with_name("valtsnap.svg")))
+            icon.set_pixel_size(96)
+            box.append(icon)
+        box.append(Gtk.Label(label=title, wrap=True, css_classes=["title-1"]))
+        box.append(Gtk.Label(label=description, wrap=True, justify=Gtk.Justification.CENTER,
+                             css_classes=["dim-label"]))
+        self.box = box
+        self.overlay.set_child(view)
+
+    def button(self, title, action, primary=False):
+        btn = Gtk.Button(label=title, halign=Gtk.Align.CENTER,
+                         css_classes=["pill", "suggested-action"] if primary else ["flat"])
+        btn.connect("clicked", lambda *_: action())
+        self.box.append(btn)
+        return btn
+
+    def toast(self, message):
+        self.overlay.add_toast(Adw.Toast(title=message))
+
+    def run_job(self, work, done, error):
+        self.busy = True
+        box = self.box
+        spinner = Gtk.Spinner(spinning=True)
+        box.append(spinner)
+        box.set_sensitive(False)
+        session = self.session
+
+        def finish(ok, result):
+            self.busy = False
+            if session != self.session:
+                return
+            box.remove(spinner)
+            box.set_sensitive(True)
+            if ok:
+                done(result)
+            else:
+                if callable(error):
+                    error(result)
+                else:
+                    self.toast(error)
+
+        def worker():
+            try:
+                value = work()
+            except Exception as exc:
+                GLib.idle_add(finish, False, exc)
+            else:
+                GLib.idle_add(finish, True, value)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def lock(self):
+        if self.busy and self.key:
+            return self.toast("Aguarde a conclusão da operação.")
+        self.session += 1
+        self.key = None
+        if not self.vault.header.exists():
+            self.registration()
+            return
+        self.page("Cofre bloqueado", "Digite sua senha para ver as pastas.", logo=True)
+        group = Adw.PreferencesGroup()
+        password = Adw.PasswordEntryRow(title="Senha")
+        group.add(password)
+        self.box.append(group)
+
+        def submit():
+            value = password.get_text()
+            password.set_text("")
+            self.run_job(lambda: self.vault.unlock(value), self.opened,
+                         "Senha incorreta ou cofre ilegível.")
+        password.connect("entry-activated", lambda *_: submit())
+        self.button("Desbloquear", submit, True)
+        self.button("Esqueci a senha", lambda: self.registration(True))
+
+    def registration(self, reset=False):
+        self.page("Redefinir senha" if reset else "Crie seu cofre",
+                  "Use pelo menos 12 caracteres. Prefira uma frase longa e única.",
+                  self.lock if reset else None, True)
+        group = Adw.PreferencesGroup()
+        code = Adw.PasswordEntryRow(title="Chave de recuperação")
+        if reset:
+            group.add(code)
+        password = Adw.PasswordEntryRow(title="Nova senha" if reset else "Senha")
+        confirm = Adw.PasswordEntryRow(title="Confirme a senha")
+        group.add(password)
+        group.add(confirm)
+        self.box.append(group)
+
+        def submit():
+            value = password.get_text()
+            if len(value) < 12 or value != confirm.get_text():
+                return self.toast("Confira o tamanho e a confirmação da senha.")
+            try:
+                secret = bytes.fromhex(code.get_text().replace("-", "")) if reset else os.urandom(32)
+            except ValueError:
+                return self.toast("Confira a chave.")
+            for row in (password, confirm, code):
+                row.set_text("")
+            self.run_job(lambda: self.vault.setup(value, secret, reset),
+                         lambda _: self.lock() if reset else self.recovery(secret),
+                         "Chave inválida ou falha ao salvar o cofre.")
+        self.button("Redefinir senha" if reset else "Criar cofre", submit, True)
+
+    def recovery(self, secret):
+        self.page("Guarde esta chave", "Anote e guarde em local seguro, fora do computador. "
+                  "Quem tiver a chave poderá redefinir sua senha. Ela só aparece agora.")
+        self.box.append(Gtk.Label(label=secret.hex("-", 4).replace("-", " "), selectable=True,
+                                  wrap=True, css_classes=["monospace"]))
+        self.button("Já guardei a chave", self.lock, True)
+
+    def opened(self, key):
+        self.key = key
+        if self.pending:
+            self.confirm_move()
+        else:
+            self.home()
+
+    def confirm_move(self):
+        folder, self.pending = self.pending, None
+        self.page("Enviar para o ValtSnap", str(folder), self.home)
+        self.box.append(Gtk.Label(
+            label="Após verificar a cópia criptografada, o app removerá a pasta original "
+                  "sem usar a lixeira. Feche os arquivos antes de continuar. Permissões "
+                  "e datas não serão preservadas. Use apenas dados de teste com backup.",
+            wrap=True))
+        key = self.key
+
+        def move():
+            def failed(exc):
+                self.home()
+                self.toast("Operação incompleta. Confira o cofre e a origem antes de tentar novamente.")
+            self.run_job(lambda: self.vault.move_in(folder, key), lambda _: self.home(), failed)
+        self.button("Mover para o cofre", move).set_css_classes(["destructive-action", "pill"])
+        self.button("Cancelar", self.home, True)
+
+    def release(self, path, parent=None):
+        key = self.key
+        self.page("Soltar pasta para o sistema padrão",
+                  "A pasta voltará a ficar acessível sem senha. A cópia no cofre será "
+                  "removida após a verificação. Se o destino estiver ocupado, escolha outro.",
+                  self.home)
+
+        def failed(exc):
+            if isinstance(exc, (FileExistsError, FileNotFoundError)):
+                self.toast("Destino indisponível. Escolha outra pasta.")
+                self.choose(path)
+            else:
+                self.toast("Confira o destino e o cofre. A operação não foi concluída.")
+
+        def done(dest):
+            self.home()
+            self.toast("Pasta restaurada em " + str(dest.parent))
+
+        self.button("Soltar pasta", lambda: self.run_job(
+            lambda: self.vault.release(path, key, parent), done, failed), True)
+        self.button("Escolher outro destino…", lambda: self.choose(path))
+        self.button("Cancelar", self.home)
+
+    def add_menu(self, row, path):
+        menu = Gtk.MenuButton(icon_name="view-more-symbolic", valign=Gtk.Align.CENTER,
+                              tooltip_text="Opções da pasta")
+        pop = Gtk.Popover()
+        btn = Gtk.Button(label="Soltar pasta para o sistema padrão", css_classes=["flat"])
+
+        def release(*_):
+            pop.popdown()
+            self.release(path)
+        btn.connect("clicked", release)
+        pop.set_child(btn)
+        menu.set_popover(pop)
+        row.add_suffix(menu)
+        gesture = Gtk.GestureClick(button=3)
+        gesture.connect("pressed", lambda *_: menu.popup())
+        row.add_controller(gesture)
+
+    def home(self):
+        self.page("Minhas pastas", "Até 64 MiB e 2.000 itens por pasta. "
+                  "Versão experimental para dados de teste.")
+        self.button("Enviar para o ValtSnap", lambda: self.choose(None), True)
+        key = self.key
+
+        def scan():
+            rows = []
+            for path in sorted(self.vault.root.glob("*.valt")):
+                try:
+                    with self.vault.archive(path, key) as z:
+                        rows.append((path, z.namelist()[0], len(z.filelist)-1))
+                except Exception:
+                    rows.append((path, None, 0))
+            return rows
+
+        def populate(rows):
+            group = Adw.PreferencesGroup(title="Pastas protegidas")
+            self.box.append(group)
+            for path, name, count in rows:
+                row = Adw.ActionRow(title=name or "Cópia ilegível", use_markup=False,
+                                    subtitle=f"Itens: {count}" if name else path.name,
+                                    activatable=bool(name))
+                row.add_prefix(Gtk.Image(icon_name="folder-symbolic"))
+                if name:
+                    self.add_menu(row, path)
+                    row.connect("activated", lambda _, p=path: self.browse(p))
+                group.add(row)
+            if not rows:
+                self.box.append(Gtk.Label(label="Nenhuma pasta ainda.", css_classes=["dim-label"]))
+        self.run_job(scan, populate, "Não foi possível listar as pastas.")
+
+    def browse(self, path):
+        key = self.key
+        def read():
+            with self.vault.archive(path, key) as z:
+                return z.namelist()
+
+        def show(names):
+            self.page(names[0], "Abra textos UTF-8 de até 256 KiB. Restaurar move a "
+                      "pasta para fora do cofre.", self.home)
+            self.button("Soltar pasta para o sistema padrão", lambda: self.release(path), True)
+            group = Adw.PreferencesGroup(title="Conteúdo")
+            self.box.append(group)
+            for name in names[1:]:
+                row = Adw.ActionRow(title=name[len(names[0]):], use_markup=False,
+                                    activatable=not name.endswith("/"))
+                row.connect("activated", lambda _, n=name: self.preview(path, n))
+                group.add(row)
+        self.run_job(read, show, "Cópia danificada ou indisponível.")
+
+    def preview(self, path, name):
+        key = self.key
+        def read():
+            with self.vault.archive(path, key) as z:
+                if z.getinfo(name).file_size > 262144:
+                    raise ValueError()
+                text = z.read(name).decode()
+                if "\0" in text:
+                    raise ValueError()
+                return text
+
+        def show(text):
+            self.page(Path(name).name, "Somente leitura", lambda: self.browse(path))
+            view = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+            view.get_buffer().set_text(text)
+            self.box.append(view)
+        self.run_job(read, show, "Prévia indisponível para este arquivo.")
+
+    def choose(self, path):
+        session = self.session
+        dialog = Gtk.FileChooserNative.new("Escolha o destino" if path else "Escolha a pasta",
+                                            self.win, Gtk.FileChooserAction.SELECT_FOLDER,
+                                            "Selecionar", "Cancelar")
+        self.dialog = dialog
+        dialog.set_modal(True)
+        def response(d, result):
+            if result != Gtk.ResponseType.ACCEPT or self.session != session:
+                return
+            location = d.get_file().get_path()
+            if not location:
+                return self.toast("Selecione uma pasta local.")
+            if path:
+                self.release(path, Path(location))
+            else:
+                self.pending = Path(location)
+                self.confirm_move()
+        dialog.connect("response", response)
+        dialog.show()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    App().run(sys.argv)
