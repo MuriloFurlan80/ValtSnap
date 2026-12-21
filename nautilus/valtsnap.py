@@ -15,4 +15,12 @@ class ValtSnapMenu(GObject.GObject, Nautilus.MenuProvider):
         item = Nautilus.MenuItem(name="ValtSnap::send", label="Enviar para o ValtSnap")
         item.connect("activate", lambda *_: subprocess.Popen(
             ["/usr/bin/python3", "-B", str(app), "--", location]))
-        return [item]
+        menu = Nautilus.Menu()
+        menu.append_item(item)
+        launch = Nautilus.MenuItem(name="ValtSnap::open", label="Abrir cofre")
+        launch.connect("activate", lambda *_: subprocess.Popen(
+            ["/usr/bin/python3", "-B", str(app)]))
+        menu.append_item(launch)
+        root = Nautilus.MenuItem(name="ValtSnap::menu", label="ValtSnap")
+        root.set_submenu(menu)
+        return [root]
