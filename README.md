@@ -4,7 +4,7 @@
 
 Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [licença MIT](LICENSE). A licença também permite uso comercial. Ao distribuir cópias ou partes substanciais do código, mantenha os avisos de direitos autorais e de licença.
 
-## Versão 0.2.0 • experimental
+## Versão 0.3.0 • experimental
 
 **Use somente dados de teste com backup.** Ao confirmar a movimentação, o aplicativo remove os arquivos originais sem passar pela lixeira. A exclusão começa depois de gravar, abrir e verificar a cópia criptografada. Feche outros programas que possam modificar a pasta e evite pastas sincronizadas. Uma interrupção durante a remoção pode deixar parte da origem no disco. Confira o cofre e o destino antes de repetir a operação. A exclusão não garante apagamento físico dos dados ou de backups.
 
@@ -13,7 +13,7 @@ Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [li
 Dependências do sistema, se ainda não estiverem instaladas
 
 ```sh
-sudo apt install python3 python3-gi python3-cryptography gir1.2-gtk-4.0 gir1.2-adw-1
+sudo apt install python3 python3-gi python3-cryptography gir1.2-gtk-4.0 gir1.2-adw-1 fuse3 python3-pyfuse3
 ```
 
 Dentro do diretório ValtSnap, em uma sessão gráfica
@@ -24,9 +24,19 @@ python3 src/main.py
 
 1. Cadastre uma frase longa e única de pelo menos 12 caracteres. Anote a chave exibida uma única vez e guarde-a separadamente. Ela é reutilizável e permite substituir a senha.
 2. Desbloqueie e escolha uma pasta de teste em Documentos. O cofre fica em `~/ValtSnap-Cofre`, que permanece visível e contém dados cifrados. Confirme a movimentação apenas depois de conferir o caminho.
-3. Abra uma pasta para consultar arquivos e visualizar textos UTF-8 de até 256 KiB. Outros formatos precisam ser restaurados. Use o cadeado ao terminar.
+3. Selecione um arquivo na pasta e confira o aplicativo padrão identificado pelo GNOME. Escolha o modo de acesso descrito abaixo. O ícone de prévia permite ler textos UTF-8 de até 256 KiB dentro do ValtSnap.
 4. Clique com o botão direito ou use o menu da linha e escolha **Soltar pasta para o sistema padrão**. A pasta volta ao local original ou a outro destino escolhido. O app não sobrescreve uma pasta existente. Depois de verificar a restauração, remove a cópia cifrada. Para cópias da versão 0.1, selecione o destino manualmente.
 5. Em Esqueci a senha, digite a chave de recuperação e uma nova senha. A chave continua válida. Sem a senha e sem a chave, não há recuperação. A perda de chaves.v1 também impede o acesso. Para backup, copie o diretório inteiro com o aplicativo fechado. Versões anteriores do cabeçalho continuam válidas com a senha anterior.
+
+## Acesso temporário pelo aplicativo padrão
+
+O ValtSnap disponibiliza **um arquivo de cada vez**. A pasta inteira continua criptografada. Abra apenas documentos confiáveis. Algumas extensões e tipos executáveis são bloqueados, mas não há análise de conteúdo malicioso.
+
+- **Abrir para leitura com FUSE** cria um volume virtual somente leitura para o arquivo selecionado. Exige pyfuse3, acesso ao dispositivo FUSE e permissão para montagem. Se falhar, selecione explicitamente o outro modo. A montagem real ainda precisa ser validada.
+- **Abrir e editar em memória** cria uma cópia sem criptografia em um diretório privado no tmpfs da sessão GNOME. Salve no mesmo arquivo. O ValtSnap verifica mudanças a cada dois segundos e recriptografa o conteúdo depois de observar uma versão estável. Aguarde a confirmação de sincronização. Alterações em arquivos auxiliares ou em “Salvar como” não entram no cofre.
+- Feche o arquivo no aplicativo externo e escolha **Encerrar acesso** ou bloqueie o cofre. A edição passa por uma última verificação antes de remover a cópia temporária. Em caso de falha, inclusive arquivo vazio, conflito ou limite excedido, o cofre continua aberto. Salve as alterações em outro lugar antes de descartá-las.
+
+Outros processos da mesma conta podem acessar o documento durante a sessão. O bloqueio não fecha o aplicativo externo nem revoga dados que ele já leu. Editores podem gravar históricos e backups. O tmpfs pode usar swap. Se o ValtSnap for encerrado à força, cópias temporárias em `$XDG_RUNTIME_DIR/.valtsnap-*` podem permanecer até o fim da sessão. Não use com informações sensíveis.
 
 ## Integração opcional com o Arquivos do GNOME
 
@@ -34,11 +44,11 @@ Para a versão Python local, feche o ValtSnap e execute na raiz do projeto.
 
 ```sh
 install -d ~/.local/share/valtsnap ~/.local/share/nautilus/scripts
-install -m 644 src/main.py src/vault.py src/valtsnap.svg ~/.local/share/valtsnap/
+install -m 644 src/main.py src/access.py src/vault.py src/valtsnap.svg ~/.local/share/valtsnap/
 install -m 755 nautilus/send.py "$HOME/.local/share/nautilus/scripts/Enviar para o ValtSnap"
 ```
 
-Clique com o botão direito em uma única pasta local e escolha **Scripts → Enviar para o ValtSnap**. Para adicionar a opção diretamente ao menu, instale a extensão opcional e reinicie o Arquivos quando não houver transferências em andamento.
+Clique com o botão direito em uma única pasta local e escolha **Scripts → Enviar para o ValtSnap**. Para adicionar o submenu **ValtSnap** com **Enviar para o ValtSnap** e **Abrir cofre**, instale a extensão opcional e reinicie o Arquivos quando não houver transferências em andamento.
 
 ```sh
 sudo apt install python3-nautilus
