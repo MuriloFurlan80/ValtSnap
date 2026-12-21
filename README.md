@@ -4,7 +4,7 @@
 
 Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [licença MIT](LICENSE). A licença também permite uso comercial. Ao distribuir cópias ou partes substanciais do código, mantenha os avisos de direitos autorais e de licença.
 
-## Versão 0.3.0 • experimental
+## Versão 0.4.0 • experimental
 
 **Use somente dados de teste com backup.** Ao confirmar a movimentação, o aplicativo remove os arquivos originais sem passar pela lixeira. A exclusão começa depois de gravar, abrir e verificar a cópia criptografada. Feche outros programas que possam modificar a pasta e evite pastas sincronizadas. Uma interrupção durante a remoção pode deixar parte da origem no disco. Confira o cofre e o destino antes de repetir a operação. A exclusão não garante apagamento físico dos dados ou de backups.
 
@@ -24,13 +24,24 @@ python3 src/main.py
 
 1. Cadastre uma frase longa e única de pelo menos 12 caracteres. Anote a chave exibida uma única vez e guarde-a separadamente. Ela é reutilizável e permite substituir a senha.
 2. Desbloqueie e escolha uma pasta de teste em Documentos. O cofre fica em `~/ValtSnap-Cofre`, que permanece visível e contém dados cifrados. Confirme a movimentação apenas depois de conferir o caminho.
-3. Selecione um arquivo na pasta e confira o aplicativo padrão identificado pelo GNOME. Escolha o modo de acesso descrito abaixo. O ícone de prévia permite ler textos UTF-8 de até 256 KiB dentro do ValtSnap.
+3. Selecione **Abrir no Nautilus** para gerenciar a pasta inteira ou escolha um arquivo e confira o aplicativo padrão identificado pelo GNOME. Escolha o modo de acesso descrito abaixo. O ícone de prévia permite ler textos UTF-8 de até 256 KiB dentro do ValtSnap.
 4. Clique com o botão direito ou use o menu da linha e escolha **Soltar pasta para o sistema padrão**. A pasta volta ao local original ou a outro destino escolhido. O app não sobrescreve uma pasta existente. Depois de verificar a restauração, remove a cópia cifrada. Para cópias da versão 0.1, selecione o destino manualmente.
 5. Em Esqueci a senha, digite a chave de recuperação e uma nova senha. A chave continua válida. Sem a senha e sem a chave, não há recuperação. A perda de chaves.v1 também impede o acesso. Para backup, copie o diretório inteiro com o aplicativo fechado. Versões anteriores do cabeçalho continuam válidas com a senha anterior.
 
+## Adicionar e retirar arquivos pelo Nautilus
+
+Abra uma pasta no ValtSnap e clique em **Abrir no Nautilus**. Uma pasta vazia também funciona. A sessão cria uma cópia temporária descriptografada de todo o conteúdo no tmpfs da sua conta. Enquanto ela está aberta, outros programas da sessão têm acesso à cópia.
+
+- Para adicionar, copie arquivos para a janela do Nautilus. Prefira copiar e aguarde **Sincronizado com o cofre** antes de remover a origem.
+- Para retirar, recorte e cole em outra pasta. O arquivo retirado ficará sem proteção. Para manter uma cópia no cofre, copie em vez de recortar.
+- O app verifica as mudanças a cada dois segundos. Renomeações e exclusões também serão sincronizadas. Não renomeie nem mova a própria pasta temporária. Evite links e respeite o limite de 64 MiB e 2.000 itens.
+- Aguarde o fim das transferências, feche os documentos e use **Salvar e encerrar acesso** no ValtSnap. Fechar apenas a janela do Nautilus mantém a sessão ativa. Bloquear ou fechar normalmente o ValtSnap também salva e remove a cópia temporária. Se houver falha, preserve os arquivos em outro local antes de sair.
+
+Uma interrupção abrupta pode deixar conteúdo sem criptografia em `$XDG_RUNTIME_DIR/.valtsnap-*` e perder alterações ainda não sincronizadas. Use apenas dados de teste com backup.
+
 ## Acesso temporário pelo aplicativo padrão
 
-O ValtSnap disponibiliza **um arquivo de cada vez**. A pasta inteira continua criptografada. Abra apenas documentos confiáveis. Algumas extensões e tipos executáveis são bloqueados, mas não há análise de conteúdo malicioso.
+No modo de arquivo individual, o ValtSnap disponibiliza **um arquivo de cada vez**. A pasta inteira continua criptografada. Abra apenas documentos confiáveis. Algumas extensões e tipos executáveis são bloqueados, mas não há análise de conteúdo malicioso.
 
 - **Abrir para leitura com FUSE** cria um volume virtual somente leitura para o arquivo selecionado. Exige pyfuse3, acesso ao dispositivo FUSE e permissão para montagem. Se falhar, selecione explicitamente o outro modo. A montagem real ainda precisa ser validada.
 - **Abrir e editar em memória** cria uma cópia sem criptografia em um diretório privado no tmpfs da sessão GNOME. Salve no mesmo arquivo. O ValtSnap verifica mudanças a cada dois segundos e recriptografa o conteúdo depois de observar uma versão estável. Aguarde a confirmação de sincronização. Alterações em arquivos auxiliares ou em “Salvar como” não entram no cofre.
@@ -68,9 +79,10 @@ Cada cópia é um ZIP sem compressão em memória, protegido por AES-256-GCM com
 ```sh
 PYTHONPATH=src python3 -B -m unittest discover -s tests -v
 PYTHONPATH=src python3 -B tests/gui.py
+PYTHONPATH=src python3 -B tests/nautilus_gui.py
 ```
 
-O segundo comando precisa de uma sessão GNOME e usa dados temporários. Feche outras instâncias antes do teste.
+Os dois últimos comandos usam dados temporários em uma sessão GNOME. O último abre o Nautilus. Feche outras instâncias antes do teste.
 
 ## Snap experimental
 
