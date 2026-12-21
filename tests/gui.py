@@ -23,7 +23,19 @@ with tempfile.TemporaryDirectory() as tmp:
         GLib.timeout_add(800, lambda: app.preview(p, "docs/teste.txt"))
         def finish():
             assert app.box.get_last_child().get_buffer().get_char_count() == 7
+            from unittest.mock import patch
+            from access import Document
+            assert app.handler(Document(app.vault, p, key, "docs/teste.txt"))
+            fake = Gio.AppInfo.create_from_commandline("/usr/bin/true %f", "Teste", Gio.AppInfoCreateFlags.NONE)
+            with patch.object(app, "handler", return_value=fake):
+                app.launch_document(p, "docs/teste.txt", True)
+            target = app.document.file
+            assert target.read_text() == "exemplo"
+            target.write_text("edição")
             app.lock()
+            assert not target.exists() and app.key is None
+            with app.vault.archive(p, key) as z:
+                assert z.read("docs/teste.txt").decode() == "edição"
             app.do_open([Gio.File.new_for_path(str(folder))], 1, "")
             assert app.pending == folder
             app.opened(key)
