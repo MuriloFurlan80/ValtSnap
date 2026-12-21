@@ -1,11 +1,11 @@
 name: valtsnap
 base: core24
 license: MIT
-version: '0.2.0'
+version: '0.3.0'
 summary: Cofre local de pastas para GNOME
 description: |
   Projeto educacional gratuito e de código aberto.
-  Mova pastas para o cofre criptografado e consulte textos no GNOME.
+  Mova pastas para o cofre criptografado e abra arquivos no GNOME.
   Versão experimental. Use apenas dados de teste com backup.
 grade: devel
 confinement: strict
@@ -13,7 +13,7 @@ apps:
   valtsnap:
     command: opt/valtsnap/launch
     extensions: [gnome]
-    plugs: [home]
+    plugs: [home, fuse-support]
     environment:
       PYTHONPATH: $SNAP/usr/lib/python3/dist-packages:$PYTHONPATH
       PYTHONDONTWRITEBYTECODE: '1'
@@ -30,4 +30,6 @@ parts:
       - python3
       - python3-gi
       - python3-cryptography
+      - python3-pyfuse3
+      - fuse3
       - gir1.2-adw-1
