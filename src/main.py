@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 from vault import Vault
+from access import Document
 
 
 class App(Adw.Application):
@@ -17,10 +18,14 @@ class App(Adw.Application):
         self.key = None
         self.session = 0
         self.pending = None
+        self.document = None
+        self.timer = None
         self.busy = False
 
     def do_open(self, files, count, hint):
         self.activate()
+        if self.document:
+            return self.toast("Encerre o acesso ao arquivo aberto primeiro.")
         if count != 1 or not files[0].get_path() or self.busy or self.pending:
             return self.toast("Escolha uma pasta local por vez.")
         self.pending = Path(files[0].get_path())
@@ -33,6 +38,7 @@ class App(Adw.Application):
         if not self.get_active_window():
             self.win = Adw.ApplicationWindow(application=self, title="ValtSnap",
                                               default_width=500, default_height=570)
+            self.win.connect("close-request", self.on_close)
             self.overlay = Adw.ToastOverlay()
             self.win.set_content(self.overlay)
             self.lock()
@@ -77,6 +83,8 @@ class App(Adw.Application):
         self.overlay.add_toast(Adw.Toast(title=message))
 
     def run_job(self, work, done, error):
+        if self.busy:
+            return
         self.busy = True
         box = self.box
         spinner = Gtk.Spinner(spinning=True)
@@ -110,6 +118,8 @@ class App(Adw.Application):
     def lock(self):
         if self.busy and self.key:
             return self.toast("Aguarde a conclusão da operação.")
+        if not self.end_access():
+            return
         self.session += 1
         self.key = None
         if not self.vault.header.exists():
@@ -270,17 +280,137 @@ class App(Adw.Application):
                 return z.namelist()
 
         def show(names):
-            self.page(names[0], "Abra textos UTF-8 de até 256 KiB. Restaurar move a "
-                      "pasta para fora do cofre.", self.home)
+            self.page(names[0], "Selecione um arquivo para abrir no aplicativo padrão. "
+                      "A pasta permanece no cofre.", self.home)
             self.button("Soltar pasta para o sistema padrão", lambda: self.release(path), True)
             group = Adw.PreferencesGroup(title="Conteúdo")
             self.box.append(group)
             for name in names[1:]:
                 row = Adw.ActionRow(title=name[len(names[0]):], use_markup=False,
                                     activatable=not name.endswith("/"))
-                row.connect("activated", lambda _, n=name: self.preview(path, n))
+                if not name.endswith("/"):
+                    row.connect("activated", lambda _, n=name: self.open_document(path, n))
+                    if Path(name).suffix.lower() in (".txt", ".md", ".csv", ".log", ".json"):
+                        preview = Gtk.Button(icon_name="view-reveal-symbolic", valign=Gtk.Align.CENTER,
+                                             tooltip_text="Ler no ValtSnap")
+                        preview.connect("clicked", lambda _, n=name: self.preview(path, n))
+                        row.add_suffix(preview)
+                row.add_prefix(Gtk.Image(icon_name="folder-symbolic" if name.endswith("/")
+                                         else "text-x-generic-symbolic"))
                 group.add(row)
         self.run_job(read, show, "Cópia danificada ou indisponível.")
+
+    def on_close(self, *_):
+        if self.busy:
+            self.toast("Aguarde a operação terminar antes de fechar.")
+            return True
+        return not self.end_access()
+
+    def end_access(self, discard=False):
+        if not self.document:
+            return True
+        try:
+            if not discard:
+                self.document.save()
+            self.document.cleanup()
+        except Exception:
+            self.toast("Falha ao salvar ou encerrar. O cofre continua aberto.")
+            return False
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        self.document = None
+        return True
+
+    def handler(self, doc):
+        mime, _ = Gio.content_type_guess(doc.filename, doc.data[:4096])
+        if (mime in ("application/x-desktop", "application/x-executable",
+                     "application/x-sharedlib", "application/x-shellscript")
+                or doc.filename.lower().endswith((".desktop", ".appimage", ".exe", ".sh"))):
+            raise ValueError()
+        app = Gio.AppInfo.get_default_for_type(mime, False)
+        if not app:
+            raise ValueError()
+        return app
+
+    def open_document(self, path, name):
+        key = self.key
+
+        def prepare():
+            doc = Document(self.vault, path, key, name)
+            return self.handler(doc).get_display_name()
+
+        def offer(app_name):
+            self.page(Path(name).name, "Abrir com " + app_name + ". O aplicativo externo pode "
+                      "manter cópias e históricos. Feche o arquivo nele antes de bloquear.",
+                      lambda: self.browse(path))
+            self.button("Abrir para leitura com FUSE", lambda: self.launch_document(path, name, False), True)
+            self.box.append(Gtk.Label(label="Ao editar, uma cópia temporária fica acessível à "
+                "sua conta na memória da sessão. Salve no mesmo arquivo. As mudanças serão "
+                "criptografadas automaticamente. Use apenas dados de teste.", wrap=True))
+            self.button("Abrir e editar em memória", lambda: self.launch_document(path, name, True))
+            self.button("Cancelar", lambda: self.browse(path))
+
+        self.run_job(prepare, offer, "Formato bloqueado ou sem aplicativo padrão.")
+
+    def launch_document(self, path, name, edit):
+        if self.document or not self.key:
+            return
+        doc = None
+        try:
+            doc = Document(self.vault, path, self.key, name)
+            app = self.handler(doc)
+            target = doc.start(edit)
+            if not app or not app.launch([Gio.File.new_for_path(str(target))], None):
+                raise OSError()
+        except Exception:
+            if doc:
+                doc.cleanup()
+            self.toast("Falha ao abrir em memória." if edit else
+                       "Leitura FUSE indisponível. Você pode escolher a edição em memória.")
+            return
+
+        self.document = doc
+        self.page(doc.filename, "Acesso temporário • " + app.get_display_name() +
+                  "\nFeche o arquivo no outro aplicativo antes de encerrar o acesso.")
+        status = Gtk.Label(label="Aguardando alterações" if edit else "Somente leitura", wrap=True)
+        self.box.append(status)
+
+        def finish(discard=False):
+            if self.end_access(discard):
+                self.browse(path)
+
+        self.button("Encerrar acesso", finish, True)
+        if edit:
+            def poll():
+                if self.document is not doc:
+                    return False
+                try:
+                    current = doc.file.lstat()
+                    signature = (current.st_ino, current.st_ctime_ns, current.st_size)
+                    if signature != poll.previous:
+                        poll.previous = signature
+                        status.set_label("Verificando alterações…")
+                    elif signature != poll.synced:
+                        doc.save()
+                        poll.synced = signature
+                        status.set_label("Sincronizado com o cofre")
+                except Exception:
+                    status.set_label("Falha ao sincronizar. Salve uma cópia antes de descartar.")
+                return True
+            poll.previous = poll.synced = None
+            self.timer = GLib.timeout_add_seconds(2, poll)
+
+            def discard():
+                prompt = Adw.MessageDialog(transient_for=self.win, heading="Descartar alterações pendentes?",
+                    body="A versão já sincronizada fica no cofre. Alterações pendentes serão perdidas.")
+                prompt.add_response("cancel", "Cancelar")
+                prompt.add_response("discard", "Descartar")
+                prompt.set_close_response("cancel")
+                prompt.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
+                prompt.connect("response", lambda _, answer: finish(True) if answer == "discard" else None)
+                prompt.present()
+            self.button("Descartar alterações pendentes…", discard)
 
     def preview(self, path, name):
         key = self.key
