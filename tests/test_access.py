@@ -85,3 +85,65 @@ class ExternalAccess(unittest.TestCase):
                 await fs.open(2, os.O_WRONLY, None)
             self.assertEqual(await fs.read(2, 2, 3), b"cde")
         trio.run(read)
+
+
+class FolderTests(unittest.TestCase):
+    def setUp(self):
+        from access import FolderSession
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.vault = Vault(self.base / "vault")
+        self.vault.root.mkdir()
+        self.key = os.urandom(32)
+        self.src = self.base / "Pessoal"
+        self.src.mkdir()
+        self.path = self.vault.store(self.src, self.key, remember=True)
+        (self.base / "runtime").mkdir()
+        def open_session():
+            with patch("access.runtime_dir", return_value=self.base / "runtime"):
+                return FolderSession(self.vault, self.path, self.key)
+        self.reopen = open_session
+        self.session = self.reopen()
+
+    def test_empty_add_remove_reopen(self):
+        s = self.session
+        self.assertEqual(list(s.folder.iterdir()), [])
+        (s.folder/"foto.jpg").write_bytes(b"fake")
+        (s.folder/"docs").mkdir()
+        (s.folder/"docs"/"olá").write_text("teste")
+        self.assertFalse(s.save(wait=True))
+        self.assertTrue(s.save(wait=True))
+        s.cleanup()
+        self.assertFalse(s.directory.exists())
+        s = self.reopen()
+        self.assertEqual((s.folder/"foto.jpg").read_bytes(), b"fake")
+        (s.folder/"foto.jpg").rename(self.base/"fora.jpg")
+        (s.folder/"docs"/"olá").unlink()
+        (s.folder/"docs").rmdir()
+        s.save()
+        s.cleanup()
+        with self.vault.archive(self.path, self.key) as z:
+            self.assertEqual(z.namelist(), ["Pessoal/"])
+            self.assertEqual(z.comment, os.fsencode(self.base))
+
+    def test_failed_write_keeps_both(self):
+        s = self.session
+        old = self.path.read_bytes()
+        (s.folder/"novo").write_text("novo")
+        with patch("vault.os.fsync", side_effect=OSError):
+            self.assertRaises(OSError, s.save)
+        self.assertRaises(OSError, s.cleanup)
+        self.assertTrue((s.folder/"novo").exists())
+        self.assertEqual(old, self.path.read_bytes())
+
+    def test_unexpected_sibling(self):
+        s = self.session
+        (s.directory/"acidental").write_text("não apagar")
+        self.assertRaises(ValueError, s.save)
+        self.assertRaises(ValueError, s.cleanup)
+
+    def test_no_link(self):
+        s = self.session
+        (s.folder/"atalho").symlink_to(self.path)
+        self.assertRaises(ValueError, s.save)
