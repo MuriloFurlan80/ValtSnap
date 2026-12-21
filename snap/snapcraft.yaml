@@ -1,7 +1,7 @@
 name: valtsnap
 base: core24
 license: MIT
-version: '0.3.0'
+version: '0.4.0'
 summary: Cofre local de pastas para GNOME
 description: |
   Projeto educacional gratuito e de código aberto.
