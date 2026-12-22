@@ -4,9 +4,19 @@
 
 Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [licença MIT](LICENSE). A licença também permite uso comercial. Ao distribuir cópias ou partes substanciais do código, mantenha os avisos de direitos autorais e de licença.
 
-## Versão 0.4.1 • experimental
+## Versão 0.5.0 • experimental
 
 **Use somente dados de teste com backup.** Ao confirmar a movimentação, o aplicativo remove os arquivos originais sem passar pela lixeira. A exclusão começa depois de gravar, abrir e verificar a cópia criptografada. Feche outros programas que possam modificar a pasta e evite pastas sincronizadas. Uma interrupção durante a remoção pode deixar parte da origem no disco. Confira o cofre e o destino antes de repetir a operação. A exclusão não garante apagamento físico dos dados ou de backups.
+
+### Arquivos grandes e compatibilidade
+
+A versão 0.5 remove o limite de 64 MiB por pasta. Importar, verificar e restaurar arquivos usa blocos de 1 MiB. O limite agora é de 10.000 itens por pasta e 64 MiB de índice criptografado. Reserve espaço em disco para uma segunda cópia durante gravações. Salvar uma edição ainda regrava o contêiner inteiro.
+
+Abrir pelo Nautilus exige espaço temporário para toda a pasta. Para reduzir esse uso, abra apenas o arquivo desejado. A edição individual precisa de espaço temporário para o arquivo. A opção FUSE de leitura sob demanda exige permissão de montagem. Sem espaço temporário, restaure a pasta em um disco com espaço suficiente.
+
+Antes de atualizar, encerre as sessões e faça backup do cofre completo, incluindo `chaves.v1`. As pastas antigas continuam legíveis e só são convertidas quando uma alteração é salva. A versão 0.4.1 não abre o novo formato. Não use versões diferentes ao mesmo tempo.
+
+Dentro do ValtSnap, RAR usa o File Roller quando instalado, sem mudar a associação do GNOME. Scripts SH, Bash, Zsh, Python e JavaScript abrem em prévia de texto UTF-8 de até 256 KiB. No Nautilus valem as associações do sistema.
 
 ## Executar no Ubuntu 24.04 ou posterior
 
@@ -30,7 +40,7 @@ python3 src/main.py
 
 ## Compatibilidade com o visualizador de imagens do GNOME
 
-O perfil AppArmor do Loupe no Ubuntu pode bloquear imagens em `/run/user`. A versão 0.4.1 prefere uma pasta aleatória privada (modo 0700) em `/tmp` quando esse diretório pertence ao sistema, tem modo 1777 e está em tmpfs. Caso contrário, usa o diretório privado da sessão em tmpfs, onde o Loupe pode continuar sem acesso. O aplicativo não altera políticas do AppArmor. Em caso de encerramento forçado, o conteúdo temporário em `/tmp` pode permanecer até a reinicialização.
+O perfil AppArmor do Loupe no Ubuntu pode bloquear imagens em `/run/user`. Desde a versão 0.4.1, o ValtSnap prefere uma pasta aleatória privada (modo 0700) em `/tmp` quando esse diretório pertence ao sistema, tem modo 1777 e está em tmpfs. Caso contrário, usa o diretório privado da sessão em tmpfs, onde o Loupe pode continuar sem acesso. O aplicativo não altera políticas do AppArmor. Em caso de encerramento forçado, o conteúdo temporário em `/tmp` pode permanecer até a reinicialização.
 
 ## Adicionar e retirar arquivos pelo Nautilus
 
@@ -38,7 +48,7 @@ Abra uma pasta no ValtSnap e clique em **Abrir no Nautilus**. Uma pasta vazia ta
 
 - Para adicionar, copie arquivos para a janela do Nautilus. Prefira copiar e aguarde **Sincronizado com o cofre** antes de remover a origem.
 - Para retirar, recorte e cole em outra pasta. O arquivo retirado ficará sem proteção. Para manter uma cópia no cofre, copie em vez de recortar.
-- O app verifica as mudanças a cada dois segundos. Renomeações e exclusões também serão sincronizadas. Não renomeie nem mova a própria pasta temporária. Evite links e respeite o limite de 64 MiB e 2.000 itens.
+- O app verifica as mudanças a cada dois segundos. Renomeações e exclusões também serão sincronizadas. Não renomeie nem mova a própria pasta temporária. Evite links e respeite o limite de 10.000 itens.
 - Aguarde o fim das transferências, feche os documentos e use **Salvar e encerrar acesso** no ValtSnap. Fechar apenas a janela do Nautilus mantém a sessão ativa. Bloquear ou fechar normalmente o ValtSnap também salva e remove a cópia temporária. Se houver falha, preserve os arquivos em outro local antes de sair.
 
 Uma interrupção abrupta pode deixar conteúdo sem criptografia em `/tmp/.valtsnap-*` ou `$XDG_RUNTIME_DIR/.valtsnap-*` e perder alterações ainda não sincronizadas. Use apenas dados de teste com backup.
@@ -59,7 +69,7 @@ Para a versão Python local, feche o ValtSnap e execute na raiz do projeto.
 
 ```sh
 install -d ~/.local/share/valtsnap ~/.local/share/nautilus/scripts
-install -m 644 src/main.py src/access.py src/vault.py src/valtsnap.svg ~/.local/share/valtsnap/
+install -m 644 src/main.py src/access.py src/storage.py src/vault.py src/valtsnap.svg ~/.local/share/valtsnap/
 install -m 755 nautilus/send.py "$HOME/.local/share/nautilus/scripts/Enviar para o ValtSnap"
 ```
 
@@ -74,9 +84,9 @@ Essa integração usa a instalação Python local. A versão Snap continua exper
 
 ## Escopo e riscos
 
-Arquivos comuns e pastas locais, até 2.000 itens e 64 MiB por arquivo ZIP interno, incluindo metadados. O limite prático dos dados é ligeiramente menor. Links simbólicos e arquivos especiais interrompem a importação. Mantenha a origem estável durante a cópia. Permissões, datas e atributos estendidos não são preservados.
+Arquivos comuns e pastas locais, até 10.000 itens por pasta protegida. Links simbólicos e arquivos especiais interrompem a importação. Mantenha a origem estável durante a cópia. Permissões, datas e atributos estendidos não são preservados.
 
-Cada cópia é um ZIP sem compressão em memória, protegido por AES-256-GCM com nonce aleatório. A chave mestra aleatória é protegida por senha via scrypt (N=131072, r=8, p=1) e separadamente pela chave aleatória de recuperação de 256 bits. Biblioteca cryptography. O tamanho, a quantidade e os horários das cópias podem ser observados. Não há proteção contra exclusão, reversão a backups antigos, processos com acesso à sessão, captura de tela ou leitura de memória. O bloqueio não limpa memória, swap ou área de transferência de forma garantida. Não houve auditoria independente.
+O formato V2 usa AES-256-GCM com uma chave aleatória nova por arquivo a cada gravação, contadores por bloco e um índice cifrado e autenticado que guarda nomes, tamanhos e chaves. O formato V1 permanece disponível para leitura. A chave mestra aleatória é protegida por senha via scrypt (N=131072, r=8, p=1) e separadamente pela chave aleatória de recuperação de 256 bits. Biblioteca cryptography. O tamanho, a quantidade e os horários das cópias podem ser observados. Não há proteção contra exclusão, reversão a backups antigos, processos com acesso à sessão, captura de tela ou leitura de memória. O bloqueio não limpa memória, swap ou área de transferência de forma garantida. Não houve auditoria independente.
 
 ## Verificar
 
