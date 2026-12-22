@@ -118,7 +118,7 @@ class App(Adw.Application):
     def lock(self):
         if self.busy and self.key:
             return self.toast("Aguarde a conclusão da operação.")
-        if not self.end_access():
+        if not self.end_access(after=self.lock):
             return
         self.session += 1
         self.key = None
@@ -242,7 +242,7 @@ class App(Adw.Application):
         row.add_controller(gesture)
 
     def home(self):
-        self.page("Minhas pastas", "Até 64 MiB e 2.000 itens por pasta. "
+        self.page("Minhas pastas", "Até 10.000 itens por pasta. O acesso temporário depende do espaço em memória. "
                   "Versão experimental para dados de teste.")
         self.button("Enviar para o ValtSnap", lambda: self.choose(None), True)
         key = self.key
@@ -295,7 +295,7 @@ class App(Adw.Application):
                                     activatable=not name.endswith("/"))
                 if not name.endswith("/"):
                     row.connect("activated", lambda _, n=name: self.open_document(path, n))
-                    if Path(name).suffix.lower() in (".txt", ".md", ".csv", ".log", ".json"):
+                    if Path(name).suffix.lower() in (".txt", ".md", ".csv", ".log", ".json", ".sh", ".py", ".js", ".bash", ".zsh"):
                         preview = Gtk.Button(icon_name="view-reveal-symbolic", valign=Gtk.Align.CENTER,
                                              tooltip_text="Ler no ValtSnap")
                         preview.connect("clicked", lambda _, n=name: self.preview(path, n))
@@ -314,7 +314,7 @@ class App(Adw.Application):
             self.document = folder
             self.page(folder.folder.name, "Use o Arquivos para copiar, mover ou excluir itens. "
                       "Aguarde as transferências e feche os documentos antes de encerrar. "
-                      "Limite de 64 MiB e 2.000 itens.", None)
+                      "Até 10.000 itens. Confira o espaço disponível.", None)
             status = Gtk.Label(label="Sincronizado com o cofre", wrap=True)
             self.box.append(status)
 
@@ -330,18 +330,29 @@ class App(Adw.Application):
             def poll():
                 if self.document is not folder:
                     return False
-                try:
-                    if folder.save(wait=True):
-                        status.set_label("Sincronizado com o cofre")
-                    else:
-                        status.set_label("Aguardando o fim das alterações…")
-                except Exception:
-                    status.set_label("Pasta sem sincronizar. Confira tamanho, links, permissões "
+                if self.busy:
+                    return True
+
+                def updated(saved):
+                    status.set_label("Sincronizado com o cofre" if saved
+                                     else "Aguardando o fim das alterações…")
+
+                def failed(_):
+                    status.set_label("Pasta sem sincronizar. Confira espaço, links, permissões "
                                      "e arquivos em uso. Preserve uma cópia antes de sair.")
+
+                try:
+                    if folder.pending is not None and self.large_session(folder):
+                        status.set_label("Salvando e verificando a pasta…")
+                        self.run_job(lambda: folder.save(wait=True), updated, failed)
+                    else:
+                        updated(folder.save(wait=True))
+                except Exception as exc:
+                    failed(exc)
                 return True
 
             def finish():
-                if self.end_access():
+                if self.end_access(after=lambda: self.browse(path)):
                     self.browse(path)
 
             self.button("Mostrar no Nautilus", launch)
@@ -356,23 +367,50 @@ class App(Adw.Application):
         if self.busy:
             self.toast("Aguarde a operação terminar antes de fechar.")
             return True
-        return not self.end_access()
+        return not self.end_access(after=self.win.close)
 
-    def end_access(self, discard=False):
-        if not self.document:
+    def end_access(self, discard=False, after=None):
+        doc = self.document
+        if not doc:
             return True
-        try:
-            if not discard:
-                self.document.save()
-            self.document.cleanup()
-        except Exception:
-            self.toast("Falha ao salvar ou encerrar. O cofre continua aberto.")
+        if self.busy:
+            self.toast("Aguarde a sincronização terminar.")
             return False
-        if self.timer:
-            GLib.source_remove(self.timer)
-            self.timer = None
-        self.document = None
-        return True
+
+        def close():
+            if not discard:
+                doc.save()
+            doc.cleanup()
+
+        def clear():
+            if self.timer:
+                GLib.source_remove(self.timer)
+                self.timer = None
+            self.document = None
+
+        def done(_):
+            clear()
+            after()
+
+        error = "Falha ao salvar ou encerrar. O cofre continua aberto."
+        try:
+            if after and self.large_session(doc):
+                self.run_job(close, done, error)
+                return False
+            close()
+            clear()
+            return True
+        except Exception:
+            self.toast(error)
+            return False
+
+    def large_session(self, doc):
+        threshold = 16 * 1024**2
+        if doc.version.st_size >= threshold:
+            return True
+        if isinstance(doc, FolderSession):
+            return sum(row[-1] for row in doc.signature()) >= threshold
+        return bool(doc.directory and not doc.mount and doc.file.lstat().st_size >= threshold)
 
     def handler(self, doc):
         mime, _ = Gio.content_type_guess(doc.filename, doc.data[:4096])
@@ -380,12 +418,18 @@ class App(Adw.Application):
                      "application/x-sharedlib", "application/x-shellscript")
                 or doc.filename.lower().endswith((".desktop", ".appimage", ".exe", ".sh"))):
             raise ValueError()
+        if doc.filename.lower().endswith(".rar") or mime in ("application/vnd.rar", "application/x-rar"):
+            app = Gio.DesktopAppInfo.new("org.gnome.FileRoller.desktop")
+            if app:
+                return app
         app = Gio.AppInfo.get_default_for_type(mime, False)
         if not app:
             raise ValueError()
         return app
 
     def open_document(self, path, name):
+        if Path(name).suffix.lower() in (".sh", ".bash", ".zsh", ".py", ".js"):
+            return self.preview(path, name)
         key = self.key
 
         def prepare():
@@ -408,20 +452,34 @@ class App(Adw.Application):
     def launch_document(self, path, name, edit):
         if self.document or not self.key:
             return
-        doc = None
         try:
             doc = Document(self.vault, path, self.key, name)
             app = self.handler(doc)
-            target = doc.start(edit)
-            if not app or not app.launch([Gio.File.new_for_path(str(target))], None):
-                raise OSError()
         except Exception:
-            if doc:
+            return self.toast("Não foi possível ler o arquivo ou localizar o aplicativo.")
+
+        def launch(target):
+            try:
+                if not app.launch([Gio.File.new_for_path(str(target))], None):
+                    raise OSError()
+            except Exception:
                 doc.cleanup()
+                return self.toast("O aplicativo não abriu o arquivo.")
+            self.active_document(path, doc, app, edit)
+
+        if edit and doc.size >= 16 * 1024**2:
+            self.run_job(lambda: doc.start(True), launch,
+                         "Falha ao abrir. Confira o espaço temporário disponível.")
+            return
+        try:
+            target = doc.start(edit)
+        except Exception:
             self.toast("Falha ao abrir em memória." if edit else
                        "Leitura FUSE indisponível. Você pode escolher a edição em memória.")
             return
+        launch(target)
 
+    def active_document(self, path, doc, app, edit):
         self.document = doc
         self.page(doc.filename, "Acesso temporário • " + app.get_display_name() +
                   "\nFeche o arquivo no outro aplicativo antes de encerrar o acesso.")
@@ -429,7 +487,7 @@ class App(Adw.Application):
         self.box.append(status)
 
         def finish(discard=False):
-            if self.end_access(discard):
+            if self.end_access(discard, after=lambda: self.browse(path)):
                 self.browse(path)
 
         self.button("Encerrar acesso", finish, True)
@@ -437,6 +495,8 @@ class App(Adw.Application):
             def poll():
                 if self.document is not doc:
                     return False
+                if self.busy:
+                    return True
                 try:
                     current = doc.file.lstat()
                     signature = (current.st_ino, current.st_ctime_ns, current.st_size)
@@ -444,9 +504,15 @@ class App(Adw.Application):
                         poll.previous = signature
                         status.set_label("Verificando alterações…")
                     elif signature != poll.synced:
-                        doc.save()
-                        poll.synced = signature
-                        status.set_label("Sincronizado com o cofre")
+                        def saved(_):
+                            poll.synced = signature
+                            status.set_label("Sincronizado com o cofre")
+                        if self.large_session(doc):
+                            status.set_label("Verificando e salvando o arquivo…")
+                            self.run_job(doc.save, saved, lambda _: status.set_label(
+                                "Falha ao sincronizar. Preserve uma cópia antes de sair."))
+                        else:
+                            saved(doc.save())
                 except Exception:
                     status.set_label("Falha ao sincronizar. Salve uma cópia antes de descartar.")
                 return True

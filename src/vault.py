@@ -1,4 +1,5 @@
-"""Local encrypted snapshots, format 1. No plaintext staging on import."""
+"""Atomic streaming snapshots with read compatibility for format 1."""
+import fcntl
 import io
 import os
 import shutil
@@ -11,7 +12,9 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-LIMIT = 64 * 1024**2
+import storage
+
+LEGACY_LIMIT = 64 * 1024**2
 MAGIC = b"ValtSnap1"
 
 
@@ -84,58 +87,53 @@ class Vault:
         if a.is_relative_to(b) or b.is_relative_to(a):
             raise ValueError("Pastas sobrepostas")
 
-    def pack(self, folder, comment=b"", check_mounts=False):
+    def write_folder(self, folder, key, path, comment, version=None, validate=None):
         self.separate(folder)
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError("Pasta inválida")
-        buf = io.BytesIO()
-        count = 0
 
         def fail(error):
             raise error
 
-        with zipfile.ZipFile(buf, "w") as z:
-            z.comment = comment
+        def fill(writer):
             for base, dirs, files, fd in os.fwalk(folder, onerror=fail):
                 rel = Path(base).relative_to(folder.parent)
-                if check_mounts and (os.path.ismount(base) or any(os.path.ismount(Path(base) / n) for n in dirs + files)):
+                if os.path.ismount(base):
                     raise ValueError("Ponto de montagem")
-                z.writestr(rel.as_posix() + "/", b"")
-                count += len(dirs) + len(files)
-                if count > 2000:
-                    raise ValueError("Muitos itens")
+                writer.add(rel.as_posix() + "/")
                 for name in dirs + files:
-                    mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-                    if name in dirs and stat.S_ISDIR(mode):
-                        continue
-                    if name in dirs or not stat.S_ISREG(mode):
-                        raise ValueError("Link ou arquivo especial")
-                    raw = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-                    with os.fdopen(raw, "rb") as src:
-                        before = os.fstat(raw)
-                        if not stat.S_ISREG(before.st_mode) or before.st_size + buf.tell() > LIMIT:
-                            raise ValueError("Arquivo inválido ou muito grande")
-                        data = src.read(before.st_size + 1)
-                        if len(data) != before.st_size or before.st_mtime_ns != os.fstat(raw).st_mtime_ns:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if stat.S_ISLNK(info.st_mode) or os.path.ismount(Path(base) / name):
+                        raise ValueError("Link ou montagem")
+                for name in files:
+                    with storage.open_regular(name, fd) as src:
+                        before = os.fstat(src.fileno())
+                        writer.add((rel / name).as_posix(), src)
+                        after = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                        if (not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns
+                                or src.tell() != before.st_size):
                             raise ValueError("Arquivo alterado")
-                        z.writestr((rel / name).as_posix(), data)
-        if not buf.tell() or buf.tell() > LIMIT:
-            raise ValueError("Tamanho inválido")
-        return buf.getvalue()
+
+        storage.write_archive(path, key, comment, fill, version, validate)
 
     def store(self, folder, key, remember=False):
-        data = self.pack(folder, os.fsencode(folder.parent) if remember else b"", remember)
         path = self.root / (uuid.uuid4().hex + ".valt")
-        blob = seal(key, data, path.name.encode())
-        if unseal(key, blob, path.name.encode()) != data:
-            raise IOError("Falha na verificação")
-        commit(path, blob)
+        self.write_folder(folder, key, path, os.fsencode(folder.parent) if remember else b"")
         return path
 
     def archive(self, path, key):
-        if path.stat().st_size > LIMIT + 28:
-            raise ValueError("Arquivo inválido")
-        data = unseal(key, path.read_bytes(), path.name.encode())
+        stream = storage.open_regular(path)
+        try:
+            if stream.read(len(storage.MAGIC)) == storage.MAGIC:
+                return storage.Archive(stream, key, path.name.encode())
+            stream.seek(0)
+            if os.fstat(stream.fileno()).st_size > LEGACY_LIMIT + 28:
+                raise ValueError("Formato inválido")
+            data = unseal(key, stream.read(), path.name.encode())
+        except Exception:
+            stream.close()
+            raise
+        stream.close()
         return zipfile.ZipFile(io.BytesIO(data))
 
     def export(self, path, key, parent, prefix="Restaurado-"):
@@ -150,8 +148,8 @@ class Vault:
                     if item.is_dir():
                         target.mkdir(mode=0o700)
                     else:
-                        with target.open("xb") as out:
-                            out.write(z.read(item))
+                        with z.open(item) as src, target.open("xb") as out:
+                            shutil.copyfileobj(src, out, storage.BLOCK)
             except Exception:
                 shutil.rmtree(dest)
                 raise
@@ -175,6 +173,7 @@ class Vault:
         return path
 
     def release(self, path, key, parent=None):
+        version = path.lstat()
         with self.archive(path, key) as z:
             name = z.namelist()[0].rstrip("/")
             if not name or "/" in name or name in (".", ".."):
@@ -199,8 +198,8 @@ class Vault:
                     if item.is_dir():
                         out.mkdir(mode=0o700)
                     else:
-                        with out.open("xb") as stream:
-                            stream.write(z.read(item))
+                        with z.open(item) as src, out.open("xb") as stream:
+                            shutil.copyfileobj(src, stream, storage.BLOCK)
                             stream.flush()
                             os.fsync(stream.fileno())
                 staged = Path(tmp) / name
@@ -210,8 +209,14 @@ class Vault:
                 rename_new(staged, target)
                 sync_dir(parent)
             verify_tree(z, target)
-        path.unlink()
-        sync_dir(self.root)
+        fd = os.open(self.root, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            storage.check_version(path, version)
+            path.unlink()
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         return target
 
 
@@ -234,8 +239,6 @@ def rename_new(source, target):
 
 def verify_tree(z, folder, remove=False):
     expected = set(z.namelist())
-    if z.testzip() is not None:
-        raise ValueError("Arquivo danificado")
 
     def fail(exc):
         raise exc
@@ -249,12 +252,17 @@ def verify_tree(z, folder, remove=False):
                 member = (rel / name).as_posix()
                 seen.add(member)
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > LIMIT:
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError("Arquivo especial ou com múltiplos links")
                 raw = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 with os.fdopen(raw, "rb") as f:
-                    if f.read(info.st_size + 1) != z.read(member):
-                        raise ValueError("Conteúdo alterado")
+                    with z.open(member) as original:
+                        while True:
+                            chunk = original.read(storage.BLOCK)
+                            if chunk != f.read(storage.BLOCK):
+                                raise ValueError("Conteúdo alterado")
+                            if not chunk:
+                                break
                     current = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns:
                         raise ValueError("Arquivo alterado")

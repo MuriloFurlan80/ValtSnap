@@ -1,6 +1,5 @@
 """Temporary access to one document or folder per unlocked session."""
 import hashlib
-import io
 import os
 import shutil
 import stat
@@ -8,10 +7,9 @@ import sys
 import tempfile
 import threading
 import time
-import zipfile
 from pathlib import Path
 
-from vault import LIMIT, commit, seal, unseal
+import storage
 
 vendor = Path(__file__).with_name("vendor")
 if vendor.is_dir():
@@ -54,22 +52,35 @@ def runtime_dir():
     return path
 
 
-def snapshot(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > LIMIT:
-            raise ValueError("Arquivo inválido ou muito grande")
-        data = stream.read(before.st_size + 1)
-        after = path.lstat()
-        if (not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns
-                or len(data) != before.st_size):
-            raise OSError("Gravação em andamento")
-        return data
+def require_space(folder, size):
+    if shutil.disk_usage(folder).free < size + 16 * 1024**2:
+        raise OSError("Espaço temporário insuficiente")
+
+
+class VirtualFile:
+    """Read just the authenticated blocks requested by the FUSE driver."""
+    def __init__(self, doc):
+        self.doc = doc
+
+    def __len__(self):
+        return self.doc.size
+
+    def __getitem__(self, part):
+        start, end, _ = part.indices(len(self))
+        if start >= end:
+            return b""
+        d = self.doc
+        with d.vault.archive(d.path, d.key) as z:
+            if isinstance(z, storage.Archive):
+                first = start // storage.BLOCK
+                chunks = (z.chunk(d.member, i) for i in range(first, (end-1)//storage.BLOCK + 1))
+                return b"".join(chunks)[start % storage.BLOCK: end - first * storage.BLOCK]
+            return z.read(d.member)[part]
 
 
 class Document:
     def __init__(self, vault, path, key, member):
+        self.vault = vault
         self.path, self.key, self.member = path, key, member
         self.directory = None
         self.mount = None
@@ -78,19 +89,27 @@ class Document:
             raise ValueError("Nome inválido")
         self.version = path.stat()
         with vault.archive(path, key) as z:
-            self.data = z.read(member)
-        self.saved = hashlib.sha256(self.data).digest()
+            self.size = z.getinfo(member).file_size
+            with z.open(member) as src:
+                self.data = src.read(4096)
 
     def start(self, edit=False):
         self.directory = Path(tempfile.mkdtemp(prefix=".valtsnap-", dir=runtime_dir()))
         self.file = self.directory / self.filename
         try:
+            storage.check_version(self.path, self.version)
             if edit:
-                with self.file.open("xb") as out:
-                    out.write(self.data)
+                require_space(self.directory, self.size)
+                h = hashlib.sha256()
+                with self.vault.archive(self.path, self.key) as z:
+                    with z.open(self.member) as src, self.file.open("xb") as out:
+                        while data := src.read(storage.BLOCK):
+                            out.write(data)
+                            h.update(data)
+                self.saved = h.digest()
                 self.file.chmod(0o600)
             else:
-                self.mount = mount_readonly(self.directory, self.filename, self.data)
+                self.mount = mount_readonly(self.directory, self.filename, VirtualFile(self))
             return self.file
         except Exception:
             self.cleanup()
@@ -99,35 +118,36 @@ class Document:
     def save(self):
         if self.mount or not self.directory:
             return False
-        data = snapshot(self.file)
-        digest = hashlib.sha256(data).digest()
+        with storage.open_regular(self.file) as src:
+            state = os.fstat(src.fileno())
+            digest = storage.digest(src)
+        storage.check_version(self.file, state)
         if digest == self.saved:
             return False
-        if not data:
+        if not state.st_size:
             raise ValueError("O editor deixou o arquivo vazio")
-        self.check_version()
-        label = self.path.name.encode()
-        old = unseal(self.key, self.path.read_bytes(), label)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(io.BytesIO(old)) as src, zipfile.ZipFile(buf, "w") as dst:
-            dst.comment = src.comment
-            for item in src.infolist():
-                dst.writestr(item.filename, data if item.filename == self.member else src.read(item))
-        if buf.tell() > LIMIT:
-            raise ValueError("A pasta excedeu o limite")
-        blob = seal(self.key, buf.getvalue(), label)
-        if unseal(self.key, blob, label) != buf.getvalue():
-            raise OSError("Falha na verificação")
-        self.check_version()
-        commit(self.path, blob, replace=True)
+        storage.check_version(self.path, self.version)
+        with self.vault.archive(self.path, self.key) as archive:
+            archive.getinfo(self.member)
+
+            def fill(writer):
+                for item in archive.infolist():
+                    if item.is_dir():
+                        writer.add(item.filename)
+                    elif item.filename == self.member:
+                        with storage.open_regular(self.file) as src:
+                            writer.add(self.member, src)
+                        if writer.hashes[self.member] != digest:
+                            raise OSError("Edição em andamento")
+                    else:
+                        with archive.open(item) as src:
+                            writer.add(item.filename, src)
+
+            storage.write_archive(self.path, self.key, archive.comment, fill, self.version,
+                                  lambda _: storage.check_version(self.file, state))
         self.version = self.path.stat()
         self.saved = digest
         return True
-
-    def check_version(self):
-        current = self.path.lstat()
-        if not os.path.samestat(current, self.version) or current.st_ctime_ns != self.version.st_ctime_ns:
-            raise OSError("O cofre mudou durante a edição")
 
     def cleanup(self):
         if self.mount:
@@ -230,7 +250,10 @@ class FolderSession:
                 raise ValueError("Raiz inválida")
             if any(not name.startswith(root) for name in z.namelist()):
                 raise ValueError("Conteúdo fora da pasta")
-        self.directory = vault.export(path, key, runtime_dir(), prefix=".valtsnap-")
+            size = sum(item.file_size for item in z.infolist())
+        runtime = runtime_dir()
+        require_space(runtime, size)
+        self.directory = vault.export(path, key, runtime, prefix=".valtsnap-")
         self.folder = self.directory / root[:-1]
         self.identity = self.folder.lstat()
         self.saved = self.signature()
@@ -246,16 +269,13 @@ class FolderSession:
             raise exc
 
         items = []
-        total = 0
         for base, dirs, files, fd in os.fwalk(self.folder, onerror=fail):
             for name in dirs + files:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                    total += info.st_size
-                elif not stat.S_ISDIR(info.st_mode):
+                if not (stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
                     raise ValueError("Link ou arquivo especial")
                 items.append((base, name, info.st_ino, info.st_ctime_ns, info.st_size))
-                if total > LIMIT or len(items) > 2000:
+                if len(items) > storage.MAX_ITEMS:
                     raise ValueError("Limite excedido")
         return sorted(items)
 
@@ -263,7 +283,7 @@ class FolderSession:
         if self.closing:
             raise OSError("Limpeza interrompida. Cópia criptografada preservada.")
         from vault import verify_tree
-        Document.check_version(self)
+        storage.check_version(self.path, self.version)
         current = self.signature()
         if current == self.saved:
             self.pending = None
@@ -271,15 +291,13 @@ class FolderSession:
         if wait and current != self.pending:
             self.pending = current
             return False
-        data = self.vault.pack(self.folder, self.comment, True)
-        label = self.path.name.encode()
-        blob = seal(self.key, data, label)
-        with zipfile.ZipFile(io.BytesIO(unseal(self.key, blob, label))) as z:
-            verify_tree(z, self.folder)
-        if current != self.signature():
-            raise OSError("Pasta em alteração")
-        Document.check_version(self)
-        commit(self.path, blob, replace=True)
+
+        def validate(archive):
+            verify_tree(archive, self.folder)
+            if current != self.signature():
+                raise OSError("Pasta em alteração")
+
+        self.vault.write_folder(self.folder, self.key, self.path, self.comment, self.version, validate)
         self.version = self.path.lstat()
         self.saved = current
         self.pending = None
@@ -289,7 +307,7 @@ class FolderSession:
         from vault import verify_tree
         if self.saved != self.signature():
             raise OSError("Há alterações pendentes")
-        Document.check_version(self)
+        storage.check_version(self.path, self.version)
         # Only remove files that match the verified encrypted version.
         with self.vault.archive(self.path, self.key) as z:
             self.closing = True
