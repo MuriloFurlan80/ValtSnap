@@ -56,7 +56,7 @@ class Tests(unittest.TestCase):
         self.assertRaises(ValueError, self.v.store, self.base, self.key)
 
     def test_limits(self):
-        with patch("vault.LIMIT", 8):
+        with patch("storage.MAX_ITEMS", 1):
             self.assertRaises(ValueError, self.v.store, self.src, self.key)
         self.assertFalse(list(self.v.root.glob("*.valt")))
 

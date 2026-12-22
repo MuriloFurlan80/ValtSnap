@@ -17,10 +17,11 @@ with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)/"docs"
         folder.mkdir()
         (folder/"teste.txt").write_text("exemplo")
+        (folder/"teste.sh").write_text("# teste")
         p = app.vault.store(folder, key)
         app.opened(key)
         GLib.timeout_add(400, lambda: app.browse(p))
-        GLib.timeout_add(800, lambda: app.preview(p, "docs/teste.txt"))
+        GLib.timeout_add(800, lambda: app.open_document(p, "docs/teste.sh"))
         def finish():
             assert app.box.get_last_child().get_buffer().get_char_count() == 7
             from unittest.mock import patch
