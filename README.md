@@ -4,9 +4,20 @@
 
 Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [licença MIT](LICENSE). A licença também permite uso comercial. Ao distribuir cópias ou partes substanciais do código, mantenha os avisos de direitos autorais e de licença.
 
-## Versão 0.5.0 • experimental
+## Versão 0.5.1 • experimental
 
 **Use somente dados de teste com backup.** Ao confirmar a movimentação, o aplicativo remove os arquivos originais sem passar pela lixeira. A exclusão começa depois de gravar, abrir e verificar a cópia criptografada. Feche outros programas que possam modificar a pasta e evite pastas sincronizadas. Uma interrupção durante a remoção pode deixar parte da origem no disco. Confira o cofre e o destino antes de repetir a operação. A exclusão não garante apagamento físico dos dados ou de backups.
+
+### Guia rápido
+
+Na primeira abertura desta versão, o guia usa uma pasta fictícia chamada **Viagem** para explicar o cofre em quatro etapas. Você pode pular, voltar ou avançar sem alterar seus arquivos. Para rever o guia, clique no botão de ajuda na barra superior ou pressione **F1**. Use as setas para navegar e **Esc** para sair.
+
+| O que você quer fazer | Onde clicar |
+| --- | --- |
+| Proteger uma pasta de teste com backup | **Enviar para o ValtSnap** e depois **Mover para o cofre** |
+| Usar os arquivos temporariamente | **Abrir no Nautilus** |
+| Fechar a cópia temporária após terminar | **Salvar e encerrar acesso** no ValtSnap |
+| Devolver a pasta ao sistema, acessível sem senha | **Soltar pasta para o sistema padrão** |
 
 ### Arquivos grandes e compatibilidade
 
@@ -57,7 +68,7 @@ Uma interrupção abrupta pode deixar conteúdo sem criptografia em `/tmp/.valts
 
 No modo de arquivo individual, o ValtSnap disponibiliza **um arquivo de cada vez**. A pasta inteira continua criptografada. Abra apenas documentos confiáveis. Algumas extensões e tipos executáveis são bloqueados, mas não há análise de conteúdo malicioso.
 
-- **Abrir para leitura com FUSE** cria um volume virtual somente leitura para o arquivo selecionado. Exige pyfuse3, acesso ao dispositivo FUSE e permissão para montagem. Se falhar, selecione explicitamente o outro modo. A montagem real ainda precisa ser validada.
+- **Abrir somente para leitura** cria um volume virtual somente leitura para o arquivo selecionado. Exige pyfuse3, acesso ao dispositivo FUSE e permissão para montagem. Se falhar, selecione explicitamente o outro modo. A montagem real ainda precisa ser validada.
 - **Abrir e editar em memória** cria uma cópia sem criptografia em um diretório privado em tmpfs. Salve no mesmo arquivo. O ValtSnap verifica mudanças a cada dois segundos e recriptografa o conteúdo depois de observar uma versão estável. Aguarde a confirmação de sincronização. Alterações em arquivos auxiliares ou em “Salvar como” não entram no cofre.
 - Feche o arquivo no aplicativo externo e escolha **Encerrar acesso** ou bloqueie o cofre. A edição passa por uma última verificação antes de remover a cópia temporária. Em caso de falha, inclusive arquivo vazio, conflito ou limite excedido, o cofre continua aberto. Salve as alterações em outro lugar antes de descartá-las.
 
@@ -69,7 +80,7 @@ Para a versão Python local, feche o ValtSnap e execute na raiz do projeto.
 
 ```sh
 install -d ~/.local/share/valtsnap ~/.local/share/nautilus/scripts
-install -m 644 src/main.py src/access.py src/storage.py src/vault.py src/valtsnap.svg ~/.local/share/valtsnap/
+install -m 644 src/main.py src/guide.py src/access.py src/storage.py src/vault.py src/valtsnap.svg ~/.local/share/valtsnap/
 install -m 755 nautilus/send.py "$HOME/.local/share/nautilus/scripts/Enviar para o ValtSnap"
 ```
 
