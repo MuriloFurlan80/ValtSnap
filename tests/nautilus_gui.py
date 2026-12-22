@@ -5,10 +5,14 @@ import os
 with TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as tmp:
     app=App()
     app.set_application_id("io.github.valtsnap.FolderTest")
+    app.guide_marker = Path(tmp) / "config" / "guide-v1"
+    app.guide_marker.parent.mkdir()
+    app.guide_marker.touch()
     app.vault=Vault(Path(tmp)/"vault")
     app.vault.root.mkdir()
     app.ok=False
     def begin():
+        assert app.guide is None
         folder=Path(tmp)/"ValtSnap-teste"
         folder.mkdir()
         app.key=os.urandom(32)

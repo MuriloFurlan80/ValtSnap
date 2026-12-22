@@ -6,9 +6,50 @@ import os
 with tempfile.TemporaryDirectory() as tmp:
     app = App()
     app.set_application_id("io.github.valtsnap.Test")
+    app.guide_marker = Path(tmp) / "config" / "guide-v1"
     app.vault = Vault(Path(tmp)/"cofre")
     app.registered_test = False
     def check():
+        assert app.guide is not None
+        guide = app.guide
+        assert not guide.prev.get_sensitive()
+        for i in range(1, 4):
+            guide.next.emit("clicked")
+            assert guide.stack.get_visible_child_name() == str(i)
+        guide.prev.emit("clicked")
+        assert guide.index == 2
+        guide.next.emit("clicked")
+        assert guide.next.get_label() == "Concluir"
+        guide.next.emit("clicked")
+        assert app.guide is None and app.guide_marker.exists()
+        from gi.repository import Adw
+        def rows(widget):
+            if isinstance(widget, Adw.PasswordEntryRow):
+                yield widget
+            child = widget.get_first_child()
+            while child:
+                yield from rows(child)
+                child = child.get_next_sibling()
+        password, confirm = rows(app.box)
+        password.set_text("teste provisório")
+        assert "F1" in app.get_accels_for_action("app.guide")
+        app.activate_action("guide", None)
+        assert app.guide.index == 0
+        app.guide.close()
+        assert password.get_text() == "teste provisório"
+        messages = []
+        toast = app.toast
+        app.toast = messages.append
+        submit = app.box.get_last_child()
+        password.set_text("curta")
+        submit.emit("clicked")
+        assert "12 caracteres" in messages[-1]
+        password.set_text("teste provisório")
+        confirm.set_text("diferente")
+        submit.emit("clicked")
+        assert "não coincidem" in messages[-1]
+        app.toast = toast
+        assert not app.vault.header.exists()
         app.recovery(os.urandom(32))
         app.registration(True)
         app.vault.setup("teste longo 123", os.urandom(32))
