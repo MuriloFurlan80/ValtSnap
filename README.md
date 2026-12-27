@@ -4,7 +4,7 @@
 
 Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [licença MIT](LICENSE). A licença também permite uso comercial. Ao distribuir cópias ou partes substanciais do código, mantenha os avisos de direitos autorais e de licença.
 
-## Versão 0.5.1 • experimental
+## Versão Python local 0.5.1 • experimental
 
 **Use somente dados de teste com backup.** Ao confirmar a movimentação, o aplicativo remove os arquivos originais sem passar pela lixeira. A exclusão começa depois de gravar, abrir e verificar a cópia criptografada. Feche outros programas que possam modificar a pasta e evite pastas sincronizadas. Uma interrupção durante a remoção pode deixar parte da origem no disco. Confira o cofre e o destino antes de repetir a operação. A exclusão não garante apagamento físico dos dados ou de backups.
 
@@ -109,9 +109,15 @@ PYTHONPATH=src python3 -B tests/nautilus_gui.py
 
 Os dois últimos comandos usam dados temporários em uma sessão GNOME. O último abre o Nautilus. Feche outras instâncias antes do teste.
 
-## Snap experimental
+## Snap experimental 0.5.2 para amd64
 
-Com Snapcraft e ambiente de compilação configurados, execute `snapcraft` na raiz do projeto. A receita core24 com extensão GNOME e confinamento strict ainda precisa de compilação e testes em máquina descartável. Verifique a conexão home, permissões do diretório do cofre, seletor de pastas, arquivos ocultos, reinício e restauração. O nome na Snap Store não foi reservado.
+O nome `valtsnap` foi registrado. Este pacote de teste usa `core24`, confinamento `strict` e um cofre separado em `~/ValtSnap-Cofre-Teste`. Use somente uma pasta descartável em Documentos. Guarde a chave de recuperação deste cofre separadamente.
+
+A interface `home` permite importar e restaurar pastas locais. A prévia interna aceita textos UTF-8 de até 256 KiB em formatos compatíveis. Para editar ou abrir em outro aplicativo, restaure a pasta. A integração com o Nautilus e a montagem FUSE descritas acima pertencem à versão local.
+
+Para gerar o pacote na raiz do projeto, use `snapcraft pack` ou, com snapd e python3-yaml em amd64, `python3 snap/pack-local.py`. O segundo comando grava o arquivo no diretório acima do projeto e usa os componentes Python e cryptography do core24, além dos snaps de conteúdo GNOME e Mesa.
+
+Antes de distribuir, teste a instalação confinada em uma máquina descartável. Confira `snap connections valtsnap`, crie um cofre, mova uma pasta de teste, reinicie o aplicativo, leia a prévia e restaure a pasta. Compare os arquivos com o backup. A validação do conteúdo extraído do pacote não testa as permissões do snapd.
 
 Referências para desenvolvimento
 
