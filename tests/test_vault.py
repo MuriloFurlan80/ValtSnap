@@ -34,6 +34,16 @@ class Tests(unittest.TestCase):
         self.assertEqual((restored / "zero").stat().st_size, 0)
         self.assertEqual((restored / "ação.txt").read_bytes(), (self.src / "ação.txt").read_bytes())
 
+    def test_snap_real_home(self):
+        with patch.dict(os.environ, HOME=str(self.base / "snap/valtsnap/1"),
+                        SNAP_REAL_HOME=str(self.base)):
+            with self.assertRaises(ValueError):
+                self.v.move_in(self.base / "snap/valtsnap", self.key)
+            path = self.v.move_in(self.src, self.key)
+            self.assertFalse(self.src.exists())
+            self.v.release(path, self.key)
+            self.assertEqual((self.src / "ação.txt").read_bytes(), b"segredo de teste")
+
     def test_reset(self):
         self.assertRaises(InvalidTag, self.v.setup, self.pw, os.urandom(32), True)
         self.v.setup(self.pw+"!", self.code, True)
