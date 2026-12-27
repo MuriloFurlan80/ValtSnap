@@ -7,7 +7,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
-from guide import Guide
+from guide import Guide, SNAP_BUILD
 from vault import Vault
 from cryptography.exceptions import InvalidTag
 import errno
@@ -16,8 +16,12 @@ from access import Document, FolderSession
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(flags=Gio.ApplicationFlags.HANDLES_OPEN, application_id="io.github.valtsnap.ValtSnap")
-        self.vault = Vault(Path(os.getenv("SNAP_REAL_HOME", Path.home())) / "ValtSnap-Cofre")
+        flags = Gio.ApplicationFlags.HANDLES_OPEN
+        if SNAP_BUILD:
+            flags |= Gio.ApplicationFlags.NON_UNIQUE
+        super().__init__(flags=flags, application_id="io.github.valtsnap.ValtSnap")
+        self.vault = Vault(Path(os.getenv("SNAP_REAL_HOME", Path.home())) /
+                           ("ValtSnap-Cofre-Teste" if SNAP_BUILD else "ValtSnap-Cofre"))
         self.key = None
         self.guide_marker = Path(GLib.get_user_config_dir()) / "valtsnap" / "guide-v1"
         self.guide = None
@@ -252,7 +256,7 @@ class App(Adw.Application):
             return
         detail = "Confira o espaço disponível e as permissões da pasta do cofre."
         if not reset and isinstance(exc, ValueError):
-            detail = "Já existem dados em ValtSnap-Cofre. Preserve essa pasta e verifique se o arquivo chaves.v1 está no backup."
+            detail = f"Já existem dados em {self.vault.root.name}. Preserve essa pasta e verifique se o arquivo chaves.v1 está no backup."
         self.notice("Não foi possível salvar a senha", self.explain(exc, detail))
 
     def recovery(self, secret):
@@ -400,21 +404,26 @@ class App(Adw.Application):
                 return z.namelist()
 
         def show(names):
-            self.page(names[0].rstrip("/"), "Abra a pasta no Nautilus para organizar os arquivos. "
-                      "Enquanto o acesso estiver aberto, outros aplicativos da sua conta poderão "
-                      "ler a cópia temporária sem criptografia.", self.home)
-            self.button("Abrir no Nautilus", lambda: self.open_folder(path), True)
+            if SNAP_BUILD:
+                self.page(names[0].rstrip("/"), "Use a prévia para ler textos de até 256 KiB. "
+                          "Para editar ou abrir em outro aplicativo, restaure a pasta.", self.home)
+            else:
+                self.page(names[0].rstrip("/"), "Abra a pasta no Nautilus para organizar os arquivos. "
+                          "Enquanto o acesso estiver aberto, outros aplicativos da sua conta poderão "
+                          "ler a cópia temporária sem criptografia.", self.home)
+                self.button("Abrir no Nautilus", lambda: self.open_folder(path), True)
             self.button("Soltar pasta para o sistema padrão", lambda: self.release(path))
             group = Adw.PreferencesGroup(title="Conteúdo")
             self.box.append(group)
             if len(names) == 1:
-                self.box.append(Gtk.Label(label="Abra esta pasta no Nautilus para adicionar o primeiro arquivo.",
+                self.box.append(Gtk.Label(label="Pasta vazia." if SNAP_BUILD else "Abra esta pasta no Nautilus para adicionar o primeiro arquivo.",
                                           wrap=True, css_classes=["dim-label"]))
             for name in names[1:]:
                 row = Adw.ActionRow(title=name[len(names[0]):], use_markup=False,
-                                    activatable=not name.endswith("/"))
+                                    activatable=not SNAP_BUILD and not name.endswith("/"))
                 if not name.endswith("/"):
-                    row.connect("activated", lambda _, n=name: self.open_document(path, n))
+                    if not SNAP_BUILD:
+                        row.connect("activated", lambda _, n=name: self.open_document(path, n))
                     if Path(name).suffix.lower() in (".txt", ".md", ".csv", ".log", ".json", ".sh", ".py", ".js", ".bash", ".zsh"):
                         preview = Gtk.Button(icon_name="view-reveal-symbolic", valign=Gtk.Align.CENTER,
                                              tooltip_text="Ler no ValtSnap")
@@ -673,6 +682,8 @@ class App(Adw.Application):
         dialog = Gtk.FileChooserNative.new("Escolha o destino" if path else "Escolha a pasta",
                                             self.win, Gtk.FileChooserAction.SELECT_FOLDER,
                                             "Selecionar", "Cancelar")
+        if SNAP_BUILD:
+            dialog.set_current_folder(Gio.File.new_for_path(os.environ["SNAP_REAL_HOME"]))
         self.dialog = dialog
         dialog.set_modal(True)
         def response(d, result):

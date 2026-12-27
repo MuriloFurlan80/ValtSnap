@@ -156,15 +156,16 @@ class Vault:
             return dest
 
     def move_in(self, folder, key):
+        home = Path(os.getenv("SNAP_REAL_HOME", Path.home()))
         folder = folder.absolute()
-        if folder.is_symlink() or folder.resolve() != folder or not folder.is_relative_to(Path.home()):
+        if folder.is_symlink() or folder.resolve() != folder or not folder.is_relative_to(home):
             raise ValueError("Escolha uma pasta local na sua área pessoal.")
         self.separate(folder)
-        if any(part.startswith(".") for part in folder.relative_to(Path.home()).parts):
+        if any(part.startswith(".") for part in folder.relative_to(home).parts):
             raise ValueError("Pasta oculta")
-        if (folder / "chaves.v1").exists() or folder == Path.home() / "snap":
+        if (folder / "chaves.v1").exists() or folder.is_relative_to(home / "snap"):
             raise ValueError("Pasta reservada")
-        if folder == Path.home() or os.path.ismount(folder):
+        if folder == home or os.path.ismount(folder):
             raise ValueError("Pasta reservada")
         # Keep the source intact until the persisted ciphertext has been read back.
         path = self.store(folder, key, remember=True)

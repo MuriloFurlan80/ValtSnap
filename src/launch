@@ -1,2 +1,11 @@
 #!/bin/sh
-exec "$SNAP/usr/bin/python3" "$SNAP/opt/valtsnap/main.py"
+set -eu
+# core24 provides Python and cryptography. Use the matching GNOME runtime for GTK.
+runtime="$SNAP/gnome-platform/usr"
+lib="$runtime/lib/x86_64-linux-gnu"
+export LD_LIBRARY_PATH="$lib:$runtime/lib:$SNAP/gpu-2404/usr/lib/x86_64-linux-gnu"
+export GI_TYPELIB_PATH="$lib/girepository-1.0:$runtime/lib/girepository-1.0"
+export XDG_DATA_DIRS="$runtime/share:/usr/share"
+export PYTHONPATH="$runtime/lib/python3/dist-packages:/usr/lib/python3/dist-packages"
+export GSK_RENDERER=cairo
+exec /usr/bin/flock -n -F "$SNAP_USER_COMMON/valtsnap.lock" /usr/bin/python3 -Bs "$SNAP/opt/valtsnap/main.py"

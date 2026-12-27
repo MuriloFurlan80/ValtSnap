@@ -1,5 +1,7 @@
 """First-run and on-demand guide. The example never accesses the vault."""
 
+import os
+
 from gi.repository import Adw, Gdk, Gtk, Pango
 
 
@@ -22,6 +24,17 @@ STEPS = (
      "changes-allow-symbolic", "No cofre", "folder-symbolic", "Viagem",
      "Ao concluir, a pasta sai do cofre. Para mantê-la protegida, use apenas “Abrir no Nautilus”."),
 )
+
+
+SNAP_BUILD = os.getenv("SNAP_NAME") == "valtsnap"
+if SNAP_BUILD:
+    STEPS = STEPS[:2] + (
+        ("Confira o conteúdo",
+         "Selecione a pasta no cofre para ver os arquivos. Use o ícone de prévia para ler textos de até 256 KiB.",
+         "folder-symbolic", "Viagem", "view-reveal-symbolic", "Prévia",
+         "Nesta versão de teste do Snap, restaure a pasta para abrir os arquivos em outros aplicativos."),
+        (*STEPS[3][:-1], "A restauração remove a pasta do cofre. Para protegê-la novamente, envie a pasta de volta."),
+    )
 
 
 def label(text, *styles):
