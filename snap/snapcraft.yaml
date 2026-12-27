@@ -1,35 +1,45 @@
 name: valtsnap
 base: core24
 license: MIT
-version: '0.5.1'
-summary: Cofre local de pastas para GNOME
+version: '0.5.2'
+summary: Encrypt and restore local folders on GNOME
 description: |
-  Projeto educacional gratuito e de código aberto.
-  Mova pastas para o cofre criptografado e abra arquivos no GNOME.
-  Versão experimental. Use apenas dados de teste com backup.
+  ValtSnap moves a folder into a password-protected vault on your computer.
+  You can browse file names and preview small UTF-8 text files in the vault.
+  Restore the folder to use its contents in other applications.
+
+  This experimental build has a Portuguese interface. Use a disposable
+  folder and keep a backup. After verifying the encrypted copy, ValtSnap
+  deletes the original folder without using the Trash. Restoring a folder
+  removes it from the vault. File permissions and timestamps are not preserved.
+
+  Keep the recovery key separately. If you lose both the password and the
+  key, there is no online reset. ValtSnap is an educational project under
+  the MIT license.
 grade: devel
 confinement: strict
+platforms:
+  amd64:
+plugs:
+  gpu-2404:
+    interface: content
+    target: $SNAP/gpu-2404
+    default-provider: mesa-2404
+  gnome-46-2404:
+    interface: content
+    target: $SNAP/gnome-platform
+    default-provider: gnome-46-2404
 apps:
   valtsnap:
     command: opt/valtsnap/launch
-    extensions: [gnome]
-    plugs: [home, fuse-support]
-    environment:
-      PYTHONPATH: $SNAP/usr/lib/python3/dist-packages:$PYTHONPATH
-      PYTHONDONTWRITEBYTECODE: '1'
+    plugs: [home, desktop, wayland, x11, gpu-2404, gnome-46-2404]
 parts:
   valtsnap:
     plugin: dump
     source: src
+    organize:
+      '*': opt/valtsnap/
     override-build: |
       craftctl default
       chmod +x "$CRAFT_PART_INSTALL/opt/valtsnap/launch"
-    organize:
-      '*': opt/valtsnap/
-    stage-packages:
-      - python3
-      - python3-gi
-      - python3-cryptography
-      - python3-pyfuse3
-      - fuse3
-      - gir1.2-adw-1
+      mkdir -p "$CRAFT_PART_INSTALL/gnome-platform" "$CRAFT_PART_INSTALL/gpu-2404"
