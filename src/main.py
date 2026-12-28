@@ -11,7 +11,7 @@ from guide import Guide, SNAP_BUILD
 from vault import Vault
 from cryptography.exceptions import InvalidTag
 import errno
-from access import Document, FolderSession
+from access import Document, FolderSession, PendingChanges, interrupted, rescue
 
 
 class App(Adw.Application):
@@ -30,6 +30,7 @@ class App(Adw.Application):
         self.document = None
         self.timer = None
         self.busy = False
+        self.reviewing = False
 
     def do_startup(self):
         Adw.Application.do_startup(self)
@@ -125,6 +126,12 @@ class App(Adw.Application):
         dialog.present()
 
     def explain(self, exc, fallback):
+        if isinstance(exc, PendingChanges):
+            return str(exc)
+        if isinstance(exc, FileNotFoundError):
+            return "Um arquivo foi movido, renomeado ou removido. Confira a pasta antes de continuar."
+        if str(exc) == "O cofre mudou durante a edição":
+            return "Outra gravação alterou o cofre. Guarde o trabalho atual em uma cópia separada."
         if isinstance(exc, PermissionError):
             return "Verifique se você tem permissão para ler e gravar nessa pasta."
         if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
@@ -133,6 +140,7 @@ class App(Adw.Application):
             return "Não foi possível verificar a integridade dos dados. Confira seu backup."
         if isinstance(exc, ValueError):
             return {
+                "Transferência incompleta": "Revise a transferência interrompida em Minhas pastas antes de tentar novamente.",
                 "Muitos itens": "Escolha uma pasta com até 10.000 itens.",
                 "Pastas sobrepostas": "Escolha uma pasta fora do diretório do cofre.",
                 "Pasta oculta": "Escolha uma pasta visível na sua pasta pessoal.",
@@ -143,25 +151,27 @@ class App(Adw.Application):
             }.get(str(exc), fallback)
         return fallback
 
-    def run_job(self, work, done, error, progress=None):
+    def run_job(self, work, done, error, progress=None, *, quiet=False):
         if self.busy:
             return
         self.busy = True
         box = self.box
-        activity = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-        activity.append(Gtk.Spinner(spinning=True))
-        if progress:
-            activity.append(Gtk.Label(label=progress, wrap=True))
-        box.append(activity)
-        box.set_sensitive(False)
+        if not quiet:
+            activity = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+            activity.append(Gtk.Spinner(spinning=True))
+            if progress:
+                activity.append(Gtk.Label(label=progress, wrap=True))
+            box.append(activity)
+            box.set_sensitive(False)
         session = self.session
 
         def finish(ok, result):
             self.busy = False
             if session != self.session:
                 return
-            box.remove(activity)
-            box.set_sensitive(True)
+            if not quiet:
+                box.remove(activity)
+                box.set_sensitive(True)
             if ok:
                 done(result)
             else:
@@ -285,7 +295,7 @@ class App(Adw.Application):
         self.page("Mover a pasta para o cofre?", str(folder), self.home)
         self.box.append(Gtk.Label(
             label="O ValtSnap vai criptografar e verificar os arquivos. Depois, removerá a pasta "
-                  "original sem passar pela lixeira. As datas e permissões originais serão perdidas.\n\n"
+                  "original sem passar pela lixeira. As datas, permissões e atributos estendidos serão perdidos.\n\n"
                   "Feche os arquivos e mantenha um backup. Use apenas dados de teste.",
             wrap=True))
         key = self.key
@@ -361,8 +371,79 @@ class App(Adw.Application):
         gesture.connect("pressed", lambda *_: menu.popup())
         row.add_controller(gesture)
 
+    def pending_move(self, path):
+        try:
+            folder = self.vault.move_source(path, self.key)
+        except Exception:
+            return self.notice("Origem indisponível", "Preserve o cofre e os arquivos restantes. Consulte seu backup.")
+        self.page("Transferência interrompida",
+                  "A pasta de origem pode estar incompleta. Confira o caminho e feche os arquivos antes de continuar.",
+                  self.home)
+        self.box.append(Gtk.Label(label=str(folder), selectable=True, wrap=True,
+                                  wrap_mode=Pango.WrapMode.WORD_CHAR))
+        self.box.append(Gtk.Label(wrap=True, label="Manter os originais deixa os arquivos restantes fora do "
+                                  "cofre, sem proteção. Para concluir a transferência, o ValtSnap verifica "
+                                  "a cópia e remove os originais correspondentes sem usar a lixeira."))
+        key = self.key
+
+        def failed(exc):
+            self.notice("Transferência não concluída", self.explain(
+                exc, "A origem pode ter mudado. Preserve os arquivos restantes e confira o backup."))
+
+        def run(work):
+            self.run_job(work, lambda _: self.home(), failed, "Conferindo transferência…")
+
+        self.button("Manter os originais restantes", lambda: run(lambda: self.vault.keep_originals(path)))
+        self.button("Verificar e remover originais", lambda: run(
+            lambda: self.vault.resume_move(path, key))).add_css_class("destructive-action")
+        self.button("Voltar", self.home, True)
+
+    def recovery_options(self, folder, identity, doc=None, detail=None):
+        key = self.key
+        prompt = Adw.MessageDialog(transient_for=self.win, heading="Preservar os arquivos temporários?",
+            body=(detail or "Uma sessão anterior deixou arquivos sem criptografia.") +
+            "\n\nFeche os editores. Você pode guardar o conteúdo temporário em uma pasta separada no cofre. "
+            "A limpeza só começa após a verificação. Uma pasta vazia será apenas removida."
+            "\n\nLocal temporário\n" + str(folder))
+        prompt.add_response("cancel", "Voltar")
+        prompt.add_response("show", "Mostrar pasta")
+        prompt.add_response("save", "Guardar no cofre")
+        prompt.set_close_response("cancel")
+        prompt.set_default_response("cancel")
+
+        def done(name):
+            if doc:
+                self.clear_access()
+            self.home()
+            self.toast("Cópia salva em " + name if name else "Pasta temporária vazia removida.")
+
+        def failed(exc):
+            self.notice("Recuperação incompleta", self.explain(exc,
+                "Preserve os itens restantes. Confira se há arquivos em uso, links ou alterações recentes."))
+
+        self.reviewing = True
+
+        def respond(_, answer):
+            self.reviewing = False
+            if self.key is not key or self.document is not doc or self.busy:
+                return
+            if answer == "show":
+                try:
+                    Gio.AppInfo.launch_default_for_uri(folder.as_uri(), None)
+                except Exception:
+                    self.notice("Abra a pasta no Nautilus", str(folder))
+            elif answer == "save":
+                if doc:
+                    # Never sync a partially cleaned recovery copy back into the original.
+                    doc.recovering = True
+                self.run_job(lambda: rescue(self.vault, key, folder, identity), done, failed,
+                             "Guardando uma cópia separada…")
+
+        prompt.connect("response", respond)
+        prompt.present()
+
     def home(self):
-        self.page("Minhas pastas", "Versão experimental. Use pastas de teste e mantenha um backup.")
+        self.page("Minhas pastas", "Versão 0.6 experimental. Use pastas de teste e mantenha um backup.")
         self.button("Enviar para o ValtSnap", lambda: self.choose(None), True)
         key = self.key
 
@@ -374,9 +455,16 @@ class App(Adw.Application):
                         rows.append((path, z.namelist()[0], len(z.filelist)-1))
                 except Exception:
                     rows.append((path, None, 0))
-            return rows
+            return rows, [] if SNAP_BUILD else list(interrupted(self.vault))
 
-        def populate(rows):
+        def populate(result):
+            rows, leftovers = result
+            if leftovers:
+                self.box.append(Gtk.Label(label="Há arquivos temporários sem criptografia. "
+                    "Recupere-os antes de sair da sessão do Linux.", wrap=True))
+                for number, (folder, identity) in enumerate(leftovers, 1):
+                    self.button(f"Revisar sessão interrompida {number}",
+                                lambda f=folder, i=identity: self.recovery_options(f, i))
             group = Adw.PreferencesGroup(title="Pastas protegidas")
             self.box.append(group)
             for path, name, count in rows:
@@ -384,7 +472,10 @@ class App(Adw.Application):
                                     subtitle=("1 item" if count == 1 else f"{count} itens") if name else path.name,
                                     activatable=bool(name))
                 row.add_prefix(Gtk.Image(icon_name="folder-symbolic"))
-                if name:
+                if name and self.vault.move_pending(path):
+                    row.set_subtitle("Transferência interrompida • Revisar")
+                    row.connect("activated", lambda _, p=path: self.pending_move(p))
+                elif name:
                     self.add_menu(row, path)
                     row.connect("activated", lambda _, p=path: self.browse(p))
                 group.add(row)
@@ -458,25 +549,21 @@ class App(Adw.Application):
             def poll():
                 if self.document is not folder:
                     return False
-                if self.busy:
+                if self.busy or self.reviewing:
                     return True
 
                 def updated(saved):
                     status.set_label("Sincronizado com o cofre" if saved
                                      else "Aguardando o fim da transferência…")
 
-                def failed(_):
-                    status.set_label("Alterações pendentes. Confira o espaço disponível, as permissões "
-                                     "e os arquivos em uso. Salve uma cópia antes de sair.")
+                def failed(exc):
+                    status.set_label(self.explain(exc, "Alterações pendentes. Confira os arquivos em uso e "
+                                                   "encerre o acesso para revisar."))
 
-                try:
-                    if folder.pending is not None and self.large_session(folder):
-                        status.set_label("Salvando e verificando a pasta…")
-                        self.run_job(lambda: folder.save(wait=True), updated, failed)
-                    else:
-                        updated(folder.save(wait=True))
-                except Exception as exc:
-                    failed(exc)
+                if folder.closing or folder.recovering:
+                    status.set_label("Limpeza interrompida. Confira os arquivos antes de tentar novamente.")
+                else:
+                    self.run_job(lambda: folder.save(wait=True), updated, failed, quiet=True)
                 return True
 
             def finish():
@@ -498,6 +585,12 @@ class App(Adw.Application):
             return True
         return not self.end_access(after=self.win.close)
 
+    def clear_access(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        self.document = None
+
     def end_access(self, discard=False, after=None):
         doc = self.document
         if not doc:
@@ -507,39 +600,48 @@ class App(Adw.Application):
             return False
 
         def close():
-            if not discard:
-                doc.save()
-            doc.cleanup()
-
-        def clear():
-            if self.timer:
-                GLib.source_remove(self.timer)
-                self.timer = None
-            self.document = None
+            if doc.recovering:
+                raise PendingChanges("Conclua a recuperação dos arquivos restantes.")
+            if isinstance(doc, FolderSession):
+                if not doc.closing:
+                    doc.save()
+                doc.cleanup()
+            else:
+                if not discard:
+                    doc.save()
+                doc.cleanup(discard=discard)
 
         def done(_):
-            clear()
+            self.clear_access()
             after()
 
-        error = "O acesso continua aberto. Salve uma cópia das alterações e tente encerrar novamente."
+        def failed(exc):
+            detail = self.explain(exc, "O acesso continua aberto. Confira os arquivos e tente novamente.")
+            if isinstance(doc, FolderSession) or doc.edit:
+                identity = doc.directory_identity if isinstance(doc, FolderSession) else doc.identity
+                self.recovery_options(doc.directory, identity, doc, detail)
+            else:
+                self.notice("Não foi possível encerrar o acesso", detail)
+
         try:
-            if after and self.large_session(doc):
-                self.run_job(close, done, error)
+            if after and (isinstance(doc, FolderSession) or (not discard and self.large_session(doc))):
+                self.run_job(close, done, failed, "Verificando e encerrando acesso…")
                 return False
             close()
-            clear()
+            self.clear_access()
             return True
-        except Exception:
-            self.toast(error)
+        except Exception as exc:
+            failed(exc)
             return False
 
     def large_session(self, doc):
         threshold = 16 * 1024**2
         if doc.version.st_size >= threshold:
             return True
-        if isinstance(doc, FolderSession):
-            return sum(row[-1] for row in doc.signature()) >= threshold
-        return bool(doc.directory and not doc.mount and doc.file.lstat().st_size >= threshold)
+        try:
+            return bool(doc.directory and doc.edit and doc.file.lstat().st_size >= threshold)
+        except FileNotFoundError:
+            return False
 
     def handler(self, doc):
         mime, _ = Gio.content_type_guess(doc.filename, doc.data[:4096])
@@ -592,7 +694,9 @@ class App(Adw.Application):
                 if not app.launch([Gio.File.new_for_path(str(target))], None):
                     raise OSError()
             except Exception:
-                doc.cleanup()
+                self.active_document(path, doc, app, edit)
+                if self.end_access(after=lambda: self.browse(path)):
+                    self.browse(path)
                 return self.toast("O aplicativo não abriu o arquivo.")
             self.active_document(path, doc, app, edit)
 
@@ -624,9 +728,13 @@ class App(Adw.Application):
             def poll():
                 if self.document is not doc:
                     return False
-                if self.busy:
+                if self.busy or self.reviewing:
+                    return True
+                if doc.recovering:
+                    status.set_label("Recuperação interrompida. Encerre o acesso para tentar novamente.")
                     return True
                 try:
+                    doc.check_directory()
                     current = doc.file.lstat()
                     signature = (current.st_ino, current.st_ctime_ns, current.st_size)
                     if signature != poll.previous:
@@ -642,20 +750,27 @@ class App(Adw.Application):
                                 "Alterações pendentes. Salve uma cópia antes de sair."))
                         else:
                             saved(doc.save())
-                except Exception:
-                    status.set_label("Alterações pendentes. Salve uma cópia antes de descartar.")
+                except Exception as exc:
+                    poll.synced = None
+                    status.set_label(self.explain(exc, "Alterações pendentes. Encerre o acesso para revisar."))
                 return True
             poll.previous = poll.synced = None
             self.timer = GLib.timeout_add_seconds(2, poll)
 
             def discard():
                 prompt = Adw.MessageDialog(transient_for=self.win, heading="Descartar alterações pendentes?",
-                    body="O cofre manterá a última versão salva. Você perderá as alterações que ainda não foram sincronizadas.")
+                    body="Feche o editor. Você perderá as alterações ainda não sincronizadas do arquivo selecionado. Outros arquivos serão preservados.")
                 prompt.add_response("cancel", "Cancelar")
                 prompt.add_response("discard", "Descartar")
                 prompt.set_close_response("cancel")
                 prompt.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
-                prompt.connect("response", lambda _, answer: finish(True) if answer == "discard" else None)
+                self.reviewing = True
+
+                def respond(_, answer):
+                    self.reviewing = False
+                    if answer == "discard" and self.document is doc:
+                        finish(True)
+                prompt.connect("response", respond)
                 prompt.present()
             self.button("Descartar alterações pendentes…", discard)
 

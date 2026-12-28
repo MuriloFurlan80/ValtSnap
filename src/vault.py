@@ -3,6 +3,7 @@ import fcntl
 import io
 import os
 import shutil
+import struct
 import stat
 import tempfile
 import uuid
@@ -53,6 +54,14 @@ def commit(path, data, replace=False):
             tmp.unlink(missing_ok=True)
 
 
+def archive_root(folder, alias):
+    if alias is None:
+        return Path(folder.name)
+    if not alias or alias.startswith(".") or "/" in alias or "\0" in alias:
+        raise ValueError("Nome inválido")
+    return Path(alias)
+
+
 class Vault:
     def __init__(self, root):
         self.root = Path(root)
@@ -87,7 +96,10 @@ class Vault:
         if a.is_relative_to(b) or b.is_relative_to(a):
             raise ValueError("Pastas sobrepostas")
 
-    def write_folder(self, folder, key, path, comment, version=None, validate=None):
+    def write_folder(self, folder, key, path, comment, version=None, validate=None, *, root_name=None):
+        root = archive_root(folder, root_name)
+        if version is not None and self.move_pending(path):
+            raise OSError("Transferência incompleta")
         self.separate(folder)
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError("Pasta inválida")
@@ -97,7 +109,7 @@ class Vault:
 
         def fill(writer):
             for base, dirs, files, fd in os.fwalk(folder, onerror=fail):
-                rel = Path(base).relative_to(folder.parent)
+                rel = root / Path(base).relative_to(folder)
                 if os.path.ismount(base):
                     raise ValueError("Ponto de montagem")
                 writer.add(rel.as_posix() + "/")
@@ -116,9 +128,10 @@ class Vault:
 
         storage.write_archive(path, key, comment, fill, version, validate)
 
-    def store(self, folder, key, remember=False):
+    def store(self, folder, key, remember=False, *, root_name=None):
         path = self.root / (uuid.uuid4().hex + ".valt")
-        self.write_folder(folder, key, path, os.fsencode(folder.parent) if remember else b"")
+        self.write_folder(folder, key, path, os.fsencode(folder.parent) if remember else b"",
+                          root_name=root_name)
         return path
 
     def archive(self, path, key):
@@ -155,7 +168,7 @@ class Vault:
                 raise
             return dest
 
-    def move_in(self, folder, key):
+    def check_source(self, folder):
         home = Path(os.getenv("SNAP_REAL_HOME", Path.home()))
         folder = folder.absolute()
         if folder.is_symlink() or folder.resolve() != folder or not folder.is_relative_to(home):
@@ -167,13 +180,79 @@ class Vault:
             raise ValueError("Pasta reservada")
         if folder == home or os.path.ismount(folder):
             raise ValueError("Pasta reservada")
-        # Keep the source intact until the persisted ciphertext has been read back.
+        return folder
+
+    def move_in(self, folder, key):
+        folder = self.check_source(folder)
+        for marker in self.root.glob("*.moving"):
+            previous = marker.with_suffix(".valt")
+            if previous.is_file():
+                pending = self.move_source(previous, key)
+                if pending.is_relative_to(folder) or folder.is_relative_to(pending):
+                    raise ValueError("Transferência incompleta")
+        info = folder.lstat()
         path = self.store(folder, key, remember=True)
-        with self.archive(path, key) as z:
-            verify_tree(z, folder, remove=True)
+        # Persist an authenticated identity before removing the first original.
+        # The original path stays inside the encrypted archive.
+        identity = struct.pack(">QQ", info.st_dev, info.st_ino)
+        marker = path.with_suffix(".moving")
+        commit(marker, seal(key, identity, marker.name.encode()))
+        self._finish_move(path, key, retry=False)
         return path
 
+    def move_pending(self, path):
+        return os.path.lexists(path.with_suffix(".moving"))
+
+    def move_source(self, path, key):
+        with self.archive(path, key) as z:
+            name = z.namelist()[0].rstrip("/")
+            if not z.comment or not name or name in (".", "..") or "/" in name:
+                raise ValueError("Origem inválida")
+            parent = Path(os.fsdecode(z.comment))
+            if not parent.is_absolute():
+                raise ValueError("Origem inválida")
+            return parent / name
+
+    def keep_originals(self, path):
+        fd = os.open(self.root, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            path.with_suffix(".moving").unlink()
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def resume_move(self, path, key):
+        self._finish_move(path, key, retry=True)
+
+    def _finish_move(self, path, key, retry):
+        marker = path.with_suffix(".moving")
+        fd = os.open(self.root, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with storage.open_regular(marker) as stream:
+                identity = unseal(key, stream.read(1024), marker.name.encode())
+            folder = self.check_source(self.move_source(path, key))
+            try:
+                info = folder.lstat()
+            except FileNotFoundError:
+                if not retry:
+                    raise
+                sync_dir(folder.parent)
+            else:
+                if (not stat.S_ISDIR(info.st_mode) or
+                        identity != struct.pack(">QQ", info.st_dev, info.st_ino)):
+                    raise OSError("A pasta original foi substituída")
+                with self.archive(path, key) as z:
+                    verify_tree(z, folder, remove=True, allow_missing=retry)
+            marker.unlink()
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def release(self, path, key, parent=None):
+        if self.move_pending(path):
+            raise OSError("Transferência incompleta")
         version = path.lstat()
         with self.archive(path, key) as z:
             name = z.namelist()[0].rstrip("/")
@@ -238,7 +317,10 @@ def rename_new(source, target):
         raise OSError(error, os.strerror(error))
 
 
-def verify_tree(z, folder, remove=False):
+def verify_tree(z, folder, remove=False, allow_missing=False, *, root_name=None):
+    root = archive_root(folder, root_name)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Pasta inválida")
     expected = set(z.namelist())
 
     def fail(exc):
@@ -247,10 +329,14 @@ def verify_tree(z, folder, remove=False):
     def check(delete):
         seen = set()
         for base, dirs, files, fd in os.fwalk(folder, topdown=False, onerror=fail):
-            rel = Path(base).relative_to(folder.parent)
+            rel = root / Path(base).relative_to(folder)
+            if os.path.ismount(base) or rel.as_posix() + "/" not in expected:
+                raise ValueError("Subpasta alterada")
             seen.add(rel.as_posix() + "/")
             for name in files:
                 member = (rel / name).as_posix()
+                if member not in expected:
+                    raise ValueError("Arquivo inesperado")
                 seen.add(member)
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -270,11 +356,19 @@ def verify_tree(z, folder, remove=False):
                     if delete:
                         os.unlink(name, dir_fd=fd)
             for name in dirs:
-                if (rel / name).as_posix() + "/" not in expected:
+                if (not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+                        or (rel / name).as_posix() + "/" not in expected):
                     raise ValueError("Subpasta alterada")
                 if delete:
                     os.rmdir(name, dir_fd=fd)
-        if seen != expected:
+        if allow_missing and not delete:
+            # Members already removed must still be readable from the vault.
+            for member in expected - seen:
+                if not member.endswith("/"):
+                    with z.open(member) as stream:
+                        while stream.read(storage.BLOCK):
+                            pass
+        if not allow_missing and seen != expected:
             raise ValueError("Lista de arquivos alterada")
 
     check(False)

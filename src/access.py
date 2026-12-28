@@ -78,12 +78,75 @@ class VirtualFile:
             return z.read(d.member)[part]
 
 
+class PendingChanges(OSError):
+    """A temporary item needs the user's attention before closing."""
+
+
+def session_prefix(vault):
+    tag = hashlib.sha256(os.fsencode(vault.root.resolve())).hexdigest()[:16]
+    return f".valtsnap-{tag}-"
+
+
+def private_session(folder, identity):
+    info = folder.lstat()
+    if (not os.path.samestat(info, identity) or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o077
+            or folder.resolve() != folder or os.path.ismount(folder)):
+        raise PendingChanges("Diretório temporário alterado")
+
+
+def interrupted(vault):
+    """List private working directories for this vault. Never delete on scan."""
+    roots = set()
+    try:
+        roots.add(runtime_dir())
+    except (OSError, KeyError):
+        pass
+    if os.getenv("XDG_RUNTIME_DIR"):
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+        try:
+            if runtime.is_absolute() and runtime.resolve() == runtime and is_tmpfs(runtime):
+                roots.add(runtime)
+        except OSError:
+            pass
+    for root in roots:
+        for folder in root.glob(session_prefix(vault) + "*"):
+            try:
+                identity = folder.lstat()
+                private_session(folder, identity)
+            except OSError:
+                continue
+            yield folder, identity
+
+
+def rescue(vault, key, folder, identity):
+    """Take an independent snapshot before cleaning up a stranded session."""
+    from vault import verify_tree
+    private_session(folder, identity)
+    if not folder.name.startswith(session_prefix(vault)):
+        raise PendingChanges("Diretório desconhecido")
+    if not any(folder.iterdir()):
+        folder.rmdir()
+        return None
+    name = "Recuperado-" + os.urandom(5).hex()
+    path = vault.store(folder, key, root_name=name)
+    private_session(folder, identity)
+    with vault.archive(path, key) as z:
+        verify_tree(z, folder, remove=True, root_name=name)
+    return name
+
+
 class Document:
     def __init__(self, vault, path, key, member):
+        self.recovering = False
         self.vault = vault
+        if vault.move_pending(path):
+            raise OSError("Transferência incompleta")
         self.path, self.key, self.member = path, key, member
         self.directory = None
         self.mount = None
+        self.edit = False
+        self.removed = False
         self.filename = Path(member).name
         if not self.filename or self.filename in (".", "..") or member.endswith("/"):
             raise ValueError("Nome inválido")
@@ -94,7 +157,9 @@ class Document:
                 self.data = src.read(4096)
 
     def start(self, edit=False):
-        self.directory = Path(tempfile.mkdtemp(prefix=".valtsnap-", dir=runtime_dir()))
+        self.directory = Path(tempfile.mkdtemp(prefix=session_prefix(self.vault), dir=runtime_dir()))
+        self.identity = self.directory.lstat()
+        self.edit = edit
         self.file = self.directory / self.filename
         try:
             storage.check_version(self.path, self.version)
@@ -112,12 +177,13 @@ class Document:
                 self.mount = mount_readonly(self.directory, self.filename, VirtualFile(self))
             return self.file
         except Exception:
-            self.cleanup()
+            self.cleanup(discard=True)
             raise
 
     def save(self):
-        if self.mount or not self.directory:
+        if not self.edit or not self.directory or self.removed:
             return False
+        self.check_directory()
         with storage.open_regular(self.file) as src:
             state = os.fstat(src.fileno())
             digest = storage.digest(src)
@@ -149,14 +215,36 @@ class Document:
         self.saved = digest
         return True
 
-    def cleanup(self):
+    def check_directory(self):
+        private_session(self.directory, self.identity)
+        if any(item != self.file for item in self.directory.iterdir()):
+            raise PendingChanges("Há outros arquivos na pasta temporária.")
+
+    def cleanup(self, discard=False):
         if self.mount:
             self.mount()
             self.mount = None
         if self.directory:
-            if os.path.ismount(self.directory):
-                raise OSError("Volume ainda montado")
-            shutil.rmtree(self.directory)
+            self.check_directory()
+            if self.edit and not self.removed:
+                try:
+                    stream = storage.open_regular(self.file)
+                except FileNotFoundError:
+                    if not discard:
+                        raise
+                else:
+                    with stream:
+                        state = os.fstat(stream.fileno())
+                        if not discard:
+                            storage.check_version(self.path, self.version)
+                            if storage.digest(stream) != self.saved:
+                                raise PendingChanges("O arquivo mudou durante o encerramento.")
+                        self.check_directory()
+                        storage.check_version(self.file, state)
+                        self.file.unlink()
+                self.removed = True
+            # Never recursively delete a directory shared with an editor.
+            self.directory.rmdir()
             self.directory = None
         self.data = self.key = None
 
@@ -241,6 +329,8 @@ def mount_readonly(directory, filename, data):
 class FolderSession:
     """Expose one folder through a private runtime directory until lock."""
     def __init__(self, vault, path, key):
+        if vault.move_pending(path):
+            raise OSError("Transferência incompleta")
         self.vault, self.path, self.key = vault, path, key
         self.version = path.lstat()
         with vault.archive(path, key) as z:
@@ -253,14 +343,17 @@ class FolderSession:
             size = sum(item.file_size for item in z.infolist())
         runtime = runtime_dir()
         require_space(runtime, size)
-        self.directory = vault.export(path, key, runtime, prefix=".valtsnap-")
+        self.directory = vault.export(path, key, runtime, prefix=session_prefix(vault))
+        self.directory_identity = self.directory.lstat()
         self.folder = self.directory / root[:-1]
         self.identity = self.folder.lstat()
         self.saved = self.signature()
         self.closing = False
+        self.recovering = False
         self.pending = None
 
     def signature(self):
+        private_session(self.directory, self.directory_identity)
         if (not os.path.samestat(self.identity, self.folder.lstat())
                 or list(self.directory.iterdir()) != [self.folder]):
             raise ValueError("A raiz da sessão foi alterada")
@@ -305,12 +398,19 @@ class FolderSession:
 
     def cleanup(self):
         from vault import verify_tree
-        if self.saved != self.signature():
-            raise OSError("Há alterações pendentes")
+        if not self.closing and self.saved != self.signature():
+            raise PendingChanges("Há alterações pendentes.")
         storage.check_version(self.path, self.version)
-        # Only remove files that match the verified encrypted version.
-        with self.vault.archive(self.path, self.key) as z:
-            self.closing = True
-            verify_tree(z, self.folder, remove=True)
+        private_session(self.directory, self.directory_identity)
+        if os.path.lexists(self.folder):
+            if (not os.path.samestat(self.identity, self.folder.lstat())
+                    or list(self.directory.iterdir()) != [self.folder]):
+                raise PendingChanges("A pasta temporária foi alterada.")
+            with self.vault.archive(self.path, self.key) as z:
+                retry = self.closing
+                self.closing = True
+                verify_tree(z, self.folder, remove=True, allow_missing=retry)
+        elif not self.closing:
+            raise FileNotFoundError()
         self.directory.rmdir()
         self.key = None
