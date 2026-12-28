@@ -1,7 +1,7 @@
 name: valtsnap
 base: core24
 license: MIT
-version: '0.5.2'
+version: '0.6.0'
 summary: Encrypt and restore local folders on GNOME
 description: |
   ValtSnap moves a folder into a password-protected vault on your computer.
