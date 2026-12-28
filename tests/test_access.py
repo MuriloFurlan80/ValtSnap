@@ -22,7 +22,6 @@ class ExternalAccess(unittest.TestCase):
         self.key = os.urandom(32)
         self.path = self.vault.store(src, self.key, remember=True)
         self.doc = Document(self.vault, self.path, self.key, "pasta/teste.txt")
-        self.addCleanup(self.doc.cleanup)
         with patch("access.runtime_dir", return_value=self.base):
             self.file = self.doc.start(True)
 
@@ -167,3 +166,160 @@ class FolderTests(unittest.TestCase):
         s = self.session
         (s.folder/"atalho").symlink_to(self.path)
         self.assertRaises(ValueError, s.save)
+
+
+class SafetyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.runtime = self.base / "work"
+        self.runtime.mkdir()
+        self.enterContext(patch("access.runtime_dir", return_value=self.runtime))
+        self.vault = Vault(self.base / "vault")
+        self.vault.root.mkdir()
+        self.key = os.urandom(32)
+        src = self.base / "docs"
+        src.mkdir()
+        (src / "a").write_bytes(b"original")
+        (src / "b").write_bytes(b"second")
+        self.path = self.vault.store(src, self.key)
+
+    def document(self):
+        doc = Document(self.vault, self.path, self.key, "docs/a")
+        doc.start(True)
+        return doc
+
+    def test_save_as(self):
+        doc = self.document()
+        extra = doc.directory / "v2"
+        extra.write_bytes(b"new")
+        self.assertRaises(OSError, doc.save)
+        with self.assertRaises(OSError):
+            doc.cleanup()
+        self.assertEqual(extra.read_bytes(), b"new")
+        self.assertTrue(doc.file.exists())
+        extra.rename(self.base / "v2")
+        doc.cleanup()
+
+    def test_last_second_write(self):
+        doc = self.document()
+        doc.save()
+        doc.file.write_bytes(b"late change")
+        with self.assertRaises(OSError):
+            doc.cleanup()
+        self.assertTrue(doc.save())
+        doc.cleanup()
+        with self.vault.archive(self.path, self.key) as z:
+            self.assertEqual(z.read("docs/a"), b"late change")
+
+    def test_discard_missing_and_renamed(self):
+        doc = self.document()
+        other = doc.directory / "renamed"
+        doc.file.rename(other)
+        with self.assertRaises(OSError):
+            doc.cleanup(discard=True)
+        self.assertTrue(other.exists())
+        other.rename(self.base / "saved")
+        folder = doc.directory
+        doc.cleanup(discard=True)
+        self.assertFalse(folder.exists())
+
+    def test_retry_cleanup(self):
+        from access import FolderSession
+        unlink = os.unlink
+        for fail_at in (1, 2):
+            s = FolderSession(self.vault, self.path, self.key)
+            count = 0
+
+            def fail(*args, **kw):
+                nonlocal count
+                count += 1
+                if count == fail_at:
+                    raise PermissionError()
+                unlink(*args, **kw)
+            with patch("os.unlink", side_effect=fail):
+                self.assertRaises(PermissionError, s.cleanup)
+            self.assertTrue(s.closing)
+            self.assertRaises(OSError, s.save)
+            s.cleanup()
+            self.assertFalse(s.directory.exists())
+            with self.vault.archive(self.path, self.key) as z:
+                self.assertEqual(z.read("docs/a"), b"original")
+                self.assertEqual(z.read("docs/b"), b"second")
+
+    def test_retry_preserves_late_changes(self):
+        from access import FolderSession
+        s = FolderSession(self.vault, self.path, self.key)
+        with patch("os.unlink", side_effect=PermissionError):
+            self.assertRaises(PermissionError, s.cleanup)
+        (s.folder / "b").write_bytes(b"late")
+        with self.assertRaises((ValueError, OSError)):
+            s.cleanup()
+        self.assertEqual((s.folder / "b").read_bytes(), b"late")
+        self.assertTrue((s.folder / "a").exists())
+
+    def test_interrupted_recovery_preserves_original(self):
+        from access import interrupted, rescue
+        doc = self.document()
+        doc.file.write_bytes(b"late")
+        (doc.directory / "extra").write_bytes(b"second version")
+        original = self.path.read_bytes()
+        folder, identity = next(interrupted(self.vault))
+        self.assertEqual(folder, doc.directory)
+        with patch("vault.os.fsync", side_effect=OSError):
+            self.assertRaises(OSError, rescue, self.vault, self.key, folder, identity)
+        self.assertTrue(doc.file.exists())
+        name = rescue(self.vault, self.key, folder, identity)
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.path.read_bytes(), original)
+        recovered, = set(self.vault.root.glob("*.valt")) - {self.path}
+        with self.vault.archive(recovered, self.key) as z:
+            self.assertEqual(z.read(name + "/a"), b"late")
+            self.assertEqual(z.read(name + "/extra"), b"second version")
+        restored = self.vault.release(recovered, self.key, self.base)
+        self.assertEqual((restored / "extra").read_bytes(), b"second version")
+
+    def test_interrupted_skips_foreign_and_replaced_directory(self):
+        from access import interrupted, rescue
+        doc = self.document()
+        original = doc.directory
+        original.rename(self.runtime / "unrelated")
+        original.symlink_to(self.runtime / "unrelated")
+        self.assertEqual(list(interrupted(self.vault)), [])
+        self.assertRaises(OSError, rescue, self.vault, self.key, original, doc.identity)
+        self.assertEqual(doc.file.read_bytes(), b"original")
+
+    def test_cleanup_retry_after_last_file(self):
+        from access import FolderSession
+        s = FolderSession(self.vault, self.path, self.key)
+        actual = Path.rmdir
+
+        def fail(path):
+            if path == s.directory:
+                raise PermissionError()
+            actual(path)
+
+        with patch.object(Path, "rmdir", fail):
+            self.assertRaises(PermissionError, s.cleanup)
+        self.assertFalse(s.folder.exists())
+        s.cleanup()
+        self.assertFalse(s.directory.exists())
+        with self.vault.archive(self.path, self.key) as z:
+            self.assertEqual(z.read("docs/b"), b"second")
+
+    def test_late_extra_during_unlink(self):
+        doc = self.document()
+        actual = Path.unlink
+        extra = doc.directory / "late"
+
+        def add_extra(path):
+            extra.write_bytes(b"new")
+            actual(path)
+
+        with patch.object(Path, "unlink", add_extra):
+            self.assertRaises(OSError, doc.cleanup)
+        self.assertTrue(doc.removed)
+        self.assertEqual(extra.read_bytes(), b"new")
+        extra.rename(self.base / "recovered")
+        doc.cleanup()

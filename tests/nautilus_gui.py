@@ -35,12 +35,22 @@ with TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as tmp:
         Gio.File.new_for_path(str(s.folder/"adicionado.txt")).move(Gio.File.new_for_path(str(Path(tmp)/"retirado.txt")), Gio.FileCopyFlags.NONE, None, None, None)
         assert (Path(tmp)/"retirado.txt").read_text()=="conteúdo de teste"
         k=app.key
-        app.lock()
-        assert app.key is None and not s.directory.exists()
-        with app.vault.archive(app.p,k) as z:
-            assert len(z.namelist())==1
-        app.ok=True
-        app.quit()
+        def locked():
+            if app.busy:
+                return True
+            assert app.key is None and not s.directory.exists()
+            with app.vault.archive(app.p,k) as z:
+                assert len(z.namelist())==1
+            app.ok=True
+            app.quit()
+            return False
+        def wait_for_lock():
+            if app.busy:
+                return True
+            app.lock()
+            GLib.timeout_add(100, locked)
+            return False
+        GLib.timeout_add(100, wait_for_lock)
     GLib.timeout_add(400, begin)
     GLib.timeout_add(2600, check)
     GLib.timeout_add(8500, finish)

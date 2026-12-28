@@ -106,3 +106,111 @@ class Tests(unittest.TestCase):
         self.assertRaises(InvalidTag, self.v.release, p, self.key)
         self.assertTrue(p.exists())
         self.assertFalse(self.src.exists())
+
+    def interrupt_move(self, fail_at=2):
+        unlink = os.unlink
+        removed = []
+
+        def interrupt(name, *, dir_fd=None):
+            if dir_fd is not None:
+                if len(removed) + 1 == fail_at:
+                    raise OSError("interrupção simulada")
+                removed.append(name)
+            return unlink(name, dir_fd=dir_fd)
+
+        with patch("vault.os.unlink", side_effect=interrupt):
+            self.assertRaises(OSError, self.move)
+        path, = self.v.root.glob("*.valt")
+        self.assertTrue(self.v.move_pending(path))
+        self.assertEqual(len(removed), fail_at - 1)
+        return path
+
+    def test_resume_partial_move_after_restart(self):
+        p = self.interrupt_move()
+        reopened = Vault(self.v.root)
+        self.assertEqual(reopened.move_source(p, self.key), self.src)
+        self.assertRaises(OSError, reopened.release, p, self.key, self.out)
+        for file in reopened.root.iterdir():
+            self.assertNotIn(os.fsencode(self.src), file.read_bytes())
+        with patch.object(Path, "home", return_value=self.base):
+            reopened.resume_move(p, self.key)
+            self.assertRaises(FileNotFoundError, reopened.resume_move, p, self.key)
+        self.assertFalse(reopened.move_pending(p))
+        self.assertFalse(self.src.exists())
+        restored = reopened.release(p, self.key)
+        self.assertEqual((restored / "ação.txt").read_bytes(), b"segredo de teste")
+        self.assertTrue((restored / "zero").exists())
+
+    def test_resume_refuses_extra_changed_and_replaced_folder(self):
+        p = self.interrupt_move(fail_at=1)
+        with patch.object(Path, "home", return_value=self.base):
+            for name in ("novo", "ação.txt"):
+                child = self.src / name
+                child.write_bytes(b"nao apagar")
+                self.assertRaises(ValueError, self.v.resume_move, p, self.key)
+                self.assertEqual(child.read_bytes(), b"nao apagar")
+                self.assertTrue((self.src / "zero").exists())
+                child.unlink()
+            self.src.rename(self.out / "outra")
+            self.src.mkdir()
+            self.assertRaises(OSError, self.v.resume_move, p, self.key)
+        self.v.keep_originals(p)
+        self.assertFalse(self.v.move_pending(p))
+        self.assertTrue(p.exists())
+        self.assertTrue(self.src.exists())
+
+    def test_resume_with_missing_root_and_unfinished_marker(self):
+        with patch("vault.sync_dir", side_effect=OSError):
+            self.assertRaises(OSError, self.move)
+        p, = self.v.root.glob("*.valt")
+        self.assertFalse(self.src.exists())
+        self.assertTrue(self.v.move_pending(p))
+        with patch.object(Path, "home", return_value=self.base):
+            self.v.resume_move(p, self.key)
+        self.assertFalse(self.v.move_pending(p))
+
+    def test_missing_member_is_read_before_partial_cleanup(self):
+        from vault import verify_tree
+        p = self.v.store(self.src, self.key)
+        (self.src / "ação.txt").unlink()
+        with self.v.archive(p, self.key) as archive:
+            original = archive.open
+
+            def read(item):
+                if getattr(item, "filename", item) == "Meus dados/ação.txt":
+                    raise OSError("leitura indisponível")
+                return original(item)
+
+            with patch.object(archive, "open", side_effect=read):
+                self.assertRaises(OSError, verify_tree, archive, self.src,
+                                  remove=True, allow_missing=True)
+        self.assertTrue((self.src / "zero").exists())
+
+    def test_recovery_alias(self):
+        from vault import verify_tree
+        for invalid in ("", ".", "..", ".hidden", "../outra", "/tmp", "a\0b"):
+            self.assertRaises(ValueError, self.v.store, self.src, self.key, root_name=invalid)
+        name = "Recuperado-123"
+        p = self.v.store(self.src, self.key, root_name=name)
+        with self.v.archive(p, self.key) as archive:
+            self.assertEqual(archive.namelist()[0], name + "/")
+            self.assertTrue(archive.read(name + "/ação.txt"))
+            verify_tree(archive, self.src, root_name=name)
+
+    def test_pending_refuses_second_move_or_edit(self):
+        from access import Document, FolderSession
+        p = self.interrupt_move()
+        with self.assertRaisesRegex(ValueError, "Transferência incompleta"):
+            self.move()
+        self.assertRaises(OSError, FolderSession, self.v, p, self.key)
+        self.assertRaises(OSError, Document, self.v, p, self.key, "Meus dados/zero")
+        self.assertEqual(list(self.v.root.glob("*.valt")), [p])
+
+    def test_corrupt_marker_keeps_every_remaining_file(self):
+        p = self.interrupt_move(fail_at=1)
+        marker = p.with_suffix(".moving")
+        marker.write_bytes(marker.read_bytes()[:-1])
+        with patch.object(Path, "home", return_value=self.base):
+            self.assertRaises(InvalidTag, self.v.resume_move, p, self.key)
+        self.assertTrue(self.v.move_pending(p))
+        self.assertEqual((self.src / "ação.txt").read_bytes(), b"segredo de teste")
