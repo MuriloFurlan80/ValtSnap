@@ -4,9 +4,18 @@
 
 Qualquer pessoa pode usar, estudar, modificar e compartilhar o código sob a [licença MIT](LICENSE). A licença também permite uso comercial. Ao distribuir cópias ou partes substanciais do código, mantenha os avisos de direitos autorais e de licença.
 
-## Versão Python local 0.5.1 • experimental
+## Versão Python local 0.6.0 • experimental
 
 **Use somente dados de teste com backup.** Ao confirmar a movimentação, o aplicativo remove os arquivos originais sem passar pela lixeira. A exclusão começa depois de gravar, abrir e verificar a cópia criptografada. Feche outros programas que possam modificar a pasta e evite pastas sincronizadas. Uma interrupção durante a remoção pode deixar parte da origem no disco. Confira o cofre e o destino antes de repetir a operação. A exclusão não garante apagamento físico dos dados ou de backups.
+
+### Recuperação na versão 0.6.0
+
+- **Transferência interrompida** aparece em Minhas pastas se a remoção dos originais não terminou. Confira a origem e o backup. **Manter os originais restantes** deixa os itens que sobraram acessíveis sem senha e conserva a cópia no cofre. **Verificar e remover originais** verifica o conteúdo do cofre e compara o que resta antes de retomar. Se houver diferenças, mantenha os originais e restaure a cópia em outro destino. Inclua os arquivos `.moving` no backup e evite abrir o cofre em versões anteriores.
+- **Salvar como** pode deixar uma segunda versão na pasta temporária da edição individual. Feche o editor e encerre o acesso. Se houver itens extras, use **Mostrar pasta** para copiá-los para outro lugar ou **Guardar no cofre** para criar uma pasta independente chamada `Recuperado-…`. Essa cópia inclui apenas o conteúdo temporário que ainda existe. Uma pasta vazia será removida. Para descartar uma edição, confira primeiro se salvou tudo o que precisa.
+- **Limpeza interrompida** durante o acesso pelo Nautilus permite tentar encerrar de novo. A remoção parcial não é sincronizada como exclusão. A verificação periódica da pasta roda em segundo plano.
+- **Revisar sessão interrompida** aparece após desbloquear se ainda houver diretórios temporários privados identificados pela versão 0.6 deste cofre. Recupere-os antes de sair do Linux. A memória temporária pode desaparecer ao reiniciar ou encerrar a sessão. A descoberta não inclui sessões antigas da versão 0.5 nem pastas temporárias movidas ou renomeadas.
+
+Não há histórico automático. Exclusões feitas no Nautilus durante uma sessão normal continuam a ser sincronizadas. Feche os editores antes de encerrar o acesso. Um aplicativo com o arquivo ainda aberto pode escrever depois da verificação final.
 
 ### Guia rápido
 
@@ -69,7 +78,7 @@ Uma interrupção abrupta pode deixar conteúdo sem criptografia em `/tmp/.valts
 No modo de arquivo individual, o ValtSnap disponibiliza **um arquivo de cada vez**. A pasta inteira continua criptografada. Abra apenas documentos confiáveis. Algumas extensões e tipos executáveis são bloqueados, mas não há análise de conteúdo malicioso.
 
 - **Abrir somente para leitura** cria um volume virtual somente leitura para o arquivo selecionado. Exige pyfuse3, acesso ao dispositivo FUSE e permissão para montagem. Se falhar, selecione explicitamente o outro modo. A montagem real ainda precisa ser validada.
-- **Abrir e editar em memória** cria uma cópia sem criptografia em um diretório privado em tmpfs. Salve no mesmo arquivo. O ValtSnap verifica mudanças a cada dois segundos e recriptografa o conteúdo depois de observar uma versão estável. Aguarde a confirmação de sincronização. Alterações em arquivos auxiliares ou em “Salvar como” não entram no cofre.
+- **Abrir e editar em memória** cria uma cópia sem criptografia em um diretório privado em tmpfs. Salve no mesmo arquivo. O ValtSnap verifica mudanças a cada dois segundos e recriptografa o conteúdo depois de observar uma versão estável. Aguarde a confirmação de sincronização. Itens extras não entram na sincronização automática. Use a recuperação descrita acima.
 - Feche o arquivo no aplicativo externo e escolha **Encerrar acesso** ou bloqueie o cofre. A edição passa por uma última verificação antes de remover a cópia temporária. Em caso de falha, inclusive arquivo vazio, conflito ou limite excedido, o cofre continua aberto. Salve as alterações em outro lugar antes de descartá-las.
 
 Outros processos da mesma conta podem acessar o documento durante a sessão. O bloqueio não fecha o aplicativo externo nem revoga dados que ele já leu. Editores podem gravar históricos e backups. O tmpfs pode usar swap. Se o ValtSnap for encerrado à força, cópias temporárias em `/tmp/.valtsnap-*` ou `$XDG_RUNTIME_DIR/.valtsnap-*` podem permanecer após o logout. Não use com informações sensíveis.
@@ -104,12 +113,13 @@ O formato V2 usa AES-256-GCM com uma chave aleatória nova por arquivo a cada gr
 ```sh
 PYTHONPATH=src python3 -B -m unittest discover -s tests -v
 PYTHONPATH=src python3 -B tests/gui.py
+PYTHONPATH=src python3 -B tests/recovery_gui.py
 PYTHONPATH=src python3 -B tests/nautilus_gui.py
 ```
 
-Os dois últimos comandos usam dados temporários em uma sessão GNOME. O último abre o Nautilus. Feche outras instâncias antes do teste.
+Os três últimos comandos usam dados temporários em uma sessão GNOME. O último abre o Nautilus. Feche outras instâncias antes do teste.
 
-## Snap experimental 0.5.2 para amd64
+## Snap experimental 0.6.0 para amd64
 
 O nome `valtsnap` foi registrado. Este pacote de teste usa `core24`, confinamento `strict` e um cofre separado em `~/ValtSnap-Cofre-Teste`. Use somente uma pasta descartável em Documentos. Guarde a chave de recuperação deste cofre separadamente.
 
